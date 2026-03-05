@@ -36,27 +36,14 @@
             "description": "Maximum vehicle year.",
             "editor": "number"
         },
-        "zip": {
-            "title": "ZIP Code",
-            "type": "string",
-            "description": "Filter by location ZIP code.",
-            "editor": "textfield"
-        },
         "results_wanted": {
             "title": "Maximum number of results",
             "type": "integer",
             "description": "The maximum number of results to collect.",
             "minimum": 1,
             "default": 20,
+            "prefill": 20,
             "editor": "number"
-        },
-        "max_pages": {
-            "title": "Maximum number of pages",
-            "type": "integer",
-            "description": "A safety cap on the number of pages to visit.",
-            "minimum": 1,
-            "editor": "number",
-            "default": 10
         },
         "proxyConfiguration": {
             "title": "Proxy configuration",

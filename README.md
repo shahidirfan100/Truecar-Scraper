@@ -7,9 +7,9 @@ Extract comprehensive data from Truecar.com with ease. Collect used car listings
 ## Features
 
 - **High-Performance Extraction** — Collects data with maximum speed and minimum resource usage.
-- **Advanced Filtering** — Narrow results by car make, model, year range, and ZIP code.
+- **Advanced Filtering** — Narrow results by make, model, year range, and ZIP radius.
 - **Direct Link Support** — Paste any Truecar search result URL to start scraping immediately.
-- **Detailed Vehicle Data** — Get complete information including VIN, trim, colors, and fuel types.
+- **Richer Vehicle Coverage** — Get VIN, trims, MPG, key features, accident and ownership signals, and image URLs.
 - **Automated Pagination** — Seamlessly navigates through multiple pages of results.
 - **Built-in Deduplication** — Automatically filters duplicate listings based on unique identifiers.
 
@@ -33,11 +33,12 @@ Monitor listing strategy and inventory levels of dealerships. Understand market 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `startUrl` | String | No | — | Direct URL to a Truecar search results page |
-| `make` | String | No | `"toyota"` | Vehicle manufacturer (e.g., Ford, Honda) |
-| `model` | String | No | `"camry"` | Specific vehicle model name |
+| `make` | String | No | `"chevrolet"` | Vehicle manufacturer slug (e.g., `honda`) |
+| `model` | String | No | `"malibu"` | Vehicle model slug (e.g., `civic`) |
 | `year_min` | Integer | No | — | Minimum production year filter |
 | `year_max` | Integer | No | — | Maximum production year filter |
-| `zip` | String | No | — | Location filter using ZIP code |
+| `zip` | String | No | `"90210"` | US ZIP code for location-based filtering |
+| `search_radius_miles` | Integer | No | `75` | Radius used with ZIP filtering |
 | `results_wanted` | Integer | No | `20` | Maximum number of listings to collect |
 | `max_pages` | Integer | No | `10` | Maximum number of result pages to crawl |
 
@@ -55,13 +56,30 @@ Each item in the dataset contains:
 | `make` | String | Vehicle manufacturer name |
 | `model` | String | Vehicle model name |
 | `trim` | String | Specific trim or edition |
+| `style` | String | Style/package label |
 | `price` | Number | Current listed price in USD |
+| `base_msrp` | Number | Base MSRP when available |
+| `total_msrp` | Number | Total MSRP when available |
+| `price_quality` | String | Relative pricing quality label |
 | `mileage` | Number | Total distance traveled |
 | `location` | String | City and state of the listing |
+| `location_city` | String | Listing city |
+| `location_state` | String | Listing state |
+| `dealership_id` | String | TrueCar dealership identifier |
 | `exterior_color` | String | Outside paint color |
 | `interior_color` | String | Inside cabin color |
 | `fuel_type` | String | Engine fuel type (Gas, Electric, etc.) |
 | `transmission` | String | Gearbox type (Automatic, Manual) |
+| `body_style` | String | Vehicle body style |
+| `key_features` | Array | Highlighted vehicle features |
+| `mpg_city` | Number | EPA city MPG |
+| `mpg_highway` | Number | EPA highway MPG |
+| `mpg_combined` | Number | EPA combined MPG |
+| `accident_count` | Number | Reported accident count |
+| `owner_count` | Number | Reported owner count |
+| `is_clean_title` | Boolean | Clean title flag |
+| `image_urls` | Array | Listing image URLs |
+| `image_count` | Number | Number of fetched images |
 | `url` | String | Direct link to the listing page |
 
 ---
@@ -90,6 +108,7 @@ Collect listings for a specific ZIP code:
 {
     "make": "ford",
     "zip": "90210",
+    "search_radius_miles": 50,
     "results_wanted": 25
 }
 ```
@@ -111,20 +130,34 @@ Collect items from a pre-configured Truecar search:
 
 ```json
 {
-  "listing_id": "Q29uc3VtZXJTdW1tYXJ5TGlzdGluZy0xRzFaRDVTVDNSRjEwNzQ4Mg==",
-  "vin": "1G1ZD5ST3RF107482",
-  "year": 2024,
+  "listing_id": "Q29uc3VtZXJTdW1tYXJ5TGlzdGluZy0xRzFaRDVTVDhQRjE2MTg5MQ==",
+  "vin": "1G1ZD5ST8PF161891",
+  "year": 2023,
   "make": "Chevrolet",
   "model": "Malibu",
-  "trim": "LS",
-  "price": 12395,
-  "mileage": 62844,
-  "location": "Dallas, TX",
-  "exterior_color": "Summit White",
-  "interior_color": "Jet Black",
+  "trim": "LT",
+  "style": "LT",
+  "price": 9495,
+  "price_quality": "EXCELLENT",
+  "mileage": 99902,
+  "location": "Fort Myers, FL",
+  "dealership_name": "Carlux Fort Myers",
+  "exterior_color": "Gray",
+  "interior_color": "Black",
   "fuel_type": "Gas",
   "transmission": "Automatic",
-  "url": "https://www.truecar.com/used-cars-for-sale/listing/chevrolet/malibu/1G1ZD5ST3RF107482/"
+  "key_features": [
+    "Apple CarPlay",
+    "Android Auto",
+    "Backup Camera"
+  ],
+  "mpg_city": 27,
+  "mpg_highway": 35,
+  "accident_count": 0,
+  "owner_count": 1,
+  "is_clean_title": true,
+  "image_count": 5,
+  "url": "https://www.truecar.com/used-cars-for-sale/listing/1G1ZD5ST8PF161891/"
 }
 ```
 
@@ -164,7 +197,7 @@ Download your vehicle data in:
 ## Frequently Asked Questions
 
 ### How fast is the data collection?
-The scraper is optimized for speed, extracting data directly from the website's structured data layer, enabling high-volume collection in minutes.
+The scraper is optimized for speed and can process large batches quickly while returning rich vehicle and dealership details.
 
 ### Can I scrape new cars too?
 This specific tool is optimized for used car listings. For new vehicle data, please check our other automotive scrapers.
