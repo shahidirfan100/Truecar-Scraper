@@ -10,6 +10,7 @@ Extract comprehensive data from Truecar.com with ease. Collect used car listings
 - **Advanced Filtering** — Narrow results by make, model, year range, and ZIP radius.
 - **Direct Link Support** — Paste any Truecar search result URL to start scraping immediately.
 - **Richer Vehicle Coverage** — Get VIN, trims, MPG, key features, accident and ownership signals, and image URLs.
+- **Auto-Healing Request Flow** — Keeps API calls on a sticky proxy session and falls back to embedded page state when TrueCar returns HTML instead of JSON.
 - **Automated Pagination** — Seamlessly navigates through multiple pages of results.
 - **Built-in Deduplication** — Automatically filters duplicate listings based on unique identifiers.
 

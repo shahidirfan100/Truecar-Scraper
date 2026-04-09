@@ -14,6 +14,10 @@
   - header `x-gql-operation-name: SearchListings`
   - `Cookie` header from warm-up response
 
+### Resilience Notes
+- Use a sticky Apify proxy session for the warm-up request and the subsequent GraphQL call so both requests stay on the same IP identity.
+- If GraphQL responds with HTML instead of JSON, recover from the listing page's embedded `__NEXT_DATA__` / `__APOLLO_STATE__` payload and continue pagination from that state.
+
 ### Fields Available (API)
 - Listing meta: `id`, `cursor`, `isMultiLocation`, `tcplusEligible`, `distanceRetailing`, `saved`, `partnerPreferred`
 - Vehicle core: `vin`, `year`, `make`, `model`, `style`, `trimName`, `mileage`, `condition`, `bodyStyle`
@@ -23,7 +27,7 @@
 - Pricing: `listPrice`, `baseMsrp`, `totalMsrp`, `exclusion`, `discountLabel`, `subTotal`
 - Quality/history: `priceQuality`, `accidentCount`, `ownerCount`, `isCleanTitle`
 - Dealer/location: `dealership id`, `databaseId`, `name`, `parentDealershipName`, `city`, `state`
-- Media: image URLs + dimensions via `galleryImages(galleryImagesCount: 5)`
+- Media: all available image URLs + dimensions by requesting a high gallery cap with `galleryImages(galleryImagesCount: 50)` and saving every returned edge
 
 ### Fields Previously Missing in Actor (Now Added)
 - `make_slug`, `model_slug`, `make_id`, `model_id`, `style_id`
