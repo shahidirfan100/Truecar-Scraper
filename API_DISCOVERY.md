@@ -17,6 +17,7 @@
 ### Resilience Notes
 - Use a sticky Apify proxy session for the warm-up request and the subsequent GraphQL call so both requests stay on the same IP identity.
 - If GraphQL responds with HTML instead of JSON, recover from the listing page's embedded `__NEXT_DATA__` / `__APOLLO_STATE__` payload and continue pagination from that state.
+- If both HTTP paths are challenged, use a Firefox browser warm-up on the same proxy session to obtain TrueCar auth cookies and recover the embedded listing state before retrying API extraction.
 
 ### Fields Available (API)
 - Listing meta: `id`, `cursor`, `isMultiLocation`, `tcplusEligible`, `distanceRetailing`, `saved`, `partnerPreferred`

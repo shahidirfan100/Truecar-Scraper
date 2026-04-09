@@ -2,6 +2,7 @@ import { Dataset } from 'crawlee';
 import { Actor, log } from 'apify';
 import { gotScraping } from 'got-scraping';
 import { readFile } from 'node:fs/promises';
+import { firefox } from 'playwright';
 import { CookieJar } from 'tough-cookie';
 
 const PAGE_SIZE = 30;
@@ -31,6 +32,12 @@ const WARM_UP_HEADERS = {
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
     'Upgrade-Insecure-Requests': '1',
 };
+
+const FIREFOX_USER_AGENTS = [
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.7; rv:147.0) Gecko/20100101 Firefox/147.0',
+    'Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0',
+];
 
 const SEARCH_LISTINGS_QUERY = `
 query SearchListings($filters: MarketplaceListingFilters!, $first: Int, $after: String, $sort: ListingsSort) {
@@ -140,6 +147,7 @@ const toPositiveInt = (value) => {
 };
 
 const createProxySessionId = () => `truecar_${Date.now()}_${Math.floor(Math.random() * 1_000_000)}`;
+const getRandomFirefoxUserAgent = () => FIREFOX_USER_AGENTS[Math.floor(Math.random() * FIREFOX_USER_AGENTS.length)];
 
 const parseStartUrl = (startUrl) => {
     if (!startUrl) return {};
@@ -259,6 +267,7 @@ const isAuthRelatedError = (message) => /Missing JWT|UNAUTHENTICATED|Unexpected 
 const isRetryableNetworkError = (message) => /Timeout|ECONNRESET|EAI_AGAIN|socket hang up/i.test(String(message || ''));
 const isHtmlChallengeError = (message) => /Received HTML|Unexpected token ["']<|Access Denied|Captcha/i.test(String(message || ''));
 const isHtmlResponse = (body, contentType) => /text\/html/i.test(String(contentType || '')) || /^\s*</.test(String(body || ''));
+const hasAuthCookies = (cookieHeader) => /(?:^|;\s*)_abp_auth_[ps]=/i.test(String(cookieHeader || ''));
 
 const chunkItems = (items, size) => {
     const chunks = [];
@@ -351,6 +360,100 @@ const extractSearchPageFromHtml = ({ html, expectedOffset, makeSlug, modelSlug }
     return resolveApolloValue(apolloState[preferredKey], apolloState);
 };
 
+const parseProxyUrlForPlaywright = (proxyUrl) => {
+    if (!proxyUrl) return undefined;
+
+    try {
+        const parsed = new URL(proxyUrl);
+        return {
+            server: `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}`,
+            username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+            password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+        };
+    } catch {
+        return undefined;
+    }
+};
+
+const syncBrowserCookiesToJar = async (cookieJar, cookies) => {
+    for (const cookie of cookies) {
+        if (!cookie?.name || cookie.value === undefined) continue;
+
+        const normalizedDomain = String(cookie.domain || '').replace(/^\./, '');
+        const cookieUrl = `${cookie.secure ? 'https' : 'http'}://${normalizedDomain || 'www.truecar.com'}${cookie.path || '/'}`;
+        const serializedCookie = `${cookie.name}=${cookie.value}; Domain=${normalizedDomain || 'www.truecar.com'}; Path=${cookie.path || '/'}${cookie.secure ? '; Secure' : ''}`;
+
+        try {
+            await cookieJar.setCookie(serializedCookie, cookieUrl);
+        } catch {
+            // Ignore malformed browser cookies and keep the rest of the session.
+        }
+    }
+};
+
+const recoverSessionWithBrowser = async ({
+    pageUrl,
+    proxyUrl,
+    makeSlug,
+    modelSlug,
+    expectedOffset,
+}) => {
+    const browser = await firefox.launch({
+        headless: true,
+        proxy: parseProxyUrlForPlaywright(proxyUrl),
+    });
+
+    try {
+        const context = await browser.newContext({
+            userAgent: getRandomFirefoxUserAgent(),
+            locale: 'en-US',
+        });
+
+        const page = await context.newPage();
+        await page.route('**/*', async (route) => {
+            const type = route.request().resourceType();
+            if (['image', 'media', 'font'].includes(type)) {
+                await route.abort();
+                return;
+            }
+
+            await route.continue();
+        });
+
+        await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+
+        const html = await page.content();
+        const searchPage = extractSearchPageFromHtml({
+            html,
+            expectedOffset,
+            makeSlug,
+            modelSlug,
+        });
+        const cookies = await context.cookies('https://www.truecar.com');
+        const cookieJar = new CookieJar();
+        await syncBrowserCookiesToJar(cookieJar, cookies);
+
+        const cookieHeader = cookies
+            .filter((cookie) => cookie?.name)
+            .map((cookie) => `${cookie.name}=${cookie.value}`)
+            .join('; ');
+
+        if (!searchPage?.edges?.length && !hasAuthCookies(cookieHeader)) {
+            throw new Error('Browser recovery did not reach a listings page or auth cookies.');
+        }
+
+        return {
+            cookieHeader,
+            cookieJar,
+            hasListingsState: Boolean(searchPage?.edges?.length),
+            searchPage,
+        };
+    } finally {
+        await browser.close();
+    }
+};
+
 const loadSchemaProperties = async () => {
     try {
         const rawSchema = await readFile('.actor/input_schema.json', 'utf8');
@@ -397,7 +500,7 @@ const fetchWarmUpCookies = async ({ warmUpUrl, proxyUrl }) => {
                     expectedOffset: 0,
                 }));
 
-                if (mergedCookies || hasListingsState) {
+                if (hasAuthCookies(mergedCookies) || hasListingsState) {
                     return { cookieHeader: mergedCookies, cookieJar, hasListingsState };
                 }
             } catch (error) {
@@ -625,7 +728,25 @@ const warmUpUrl = startUrl || buildListingsUrl({
 });
 
 let { cookieHeader, cookieJar, hasListingsState } = await fetchWarmUpCookies({ warmUpUrl, proxyUrl: activeProxyUrl });
-if (!cookieHeader) {
+if (!hasAuthCookies(cookieHeader) && !hasListingsState) {
+    try {
+        const browserRecovered = await recoverSessionWithBrowser({
+            pageUrl: warmUpUrl,
+            proxyUrl: activeProxyUrl,
+            makeSlug,
+            modelSlug,
+            expectedOffset: 0,
+        });
+        cookieHeader = browserRecovered.cookieHeader || cookieHeader;
+        cookieJar = browserRecovered.cookieJar || cookieJar;
+        hasListingsState = browserRecovered.hasListingsState;
+        log.info('Recovered initial session using Firefox browser warm-up.');
+    } catch (error) {
+        log.warning(`Firefox browser warm-up failed: ${error?.message || 'Unknown browser warm-up error'}`);
+    }
+}
+
+if (!hasAuthCookies(cookieHeader)) {
     log.warning(hasListingsState
         ? 'Warm-up did not produce cookies. API retries will continue and HTML fallback is ready.'
         : 'Proceeding without warm-up cookies. Will retry warm-up automatically on auth errors.');
@@ -639,6 +760,7 @@ let afterCursor = null;
 const seenIds = new Set();
 let recoveredRetryCount = 0;
 let htmlFallbackCount = 0;
+let browserFallbackCount = 0;
 
 const refreshSession = async () => {
     const candidates = [];
@@ -673,6 +795,30 @@ const refreshSession = async () => {
                 proxySessionId: candidate.proxySessionId,
                 hasListingsState: refreshed.hasListingsState,
             };
+        }
+
+        try {
+            const browserRecovered = await recoverSessionWithBrowser({
+                pageUrl: warmUpUrl,
+                proxyUrl: candidate.proxyUrl,
+                makeSlug,
+                modelSlug,
+                expectedOffset: 0,
+            });
+
+            if (proxyConfiguration && candidate.proxyUrl === undefined) {
+                log.warning('HTTP warm-up failed; temporarily falling back to direct Firefox browser recovery.');
+            }
+
+            return {
+                cookieHeader: browserRecovered.cookieHeader,
+                cookieJar: browserRecovered.cookieJar,
+                proxyUrl: candidate.proxyUrl,
+                proxySessionId: candidate.proxySessionId,
+                hasListingsState: browserRecovered.hasListingsState,
+            };
+        } catch {
+            // Try the next candidate.
         }
     }
 
@@ -747,9 +893,27 @@ while (savedCount < resultsWanted && page <= pageLimit) {
             htmlFallbackCount += 1;
             log.warning(`GraphQL failed on page ${page}${lastGraphQlError ? `: ${lastGraphQlError}` : ''}. Falling back to embedded page state.`);
         } catch (fallbackError) {
-            log.error(`Failed to fetch API page ${page}: ${lastGraphQlError || 'Unknown API error'}`);
-            log.warning(`Stopping pagination because the HTML fallback also failed: ${fallbackError?.message || 'Unknown HTML fallback error'}`);
-            break;
+            try {
+                const browserRecovered = await recoverSessionWithBrowser({
+                    pageUrl: buildListingsPageUrl(warmUpUrl, page),
+                    proxyUrl: activeProxyUrl,
+                    makeSlug,
+                    modelSlug,
+                    expectedOffset: (page - 1) * PAGE_SIZE,
+                });
+                searchPage = browserRecovered.searchPage;
+                cookieHeader = browserRecovered.cookieHeader || cookieHeader;
+                cookieJar = browserRecovered.cookieJar || cookieJar;
+                hasListingsState = browserRecovered.hasListingsState;
+                dataSource = 'browser-fallback';
+                browserFallbackCount += 1;
+                log.warning(`GraphQL and HTTP HTML fallback failed on page ${page}. Firefox browser recovery succeeded.`);
+            } catch (browserError) {
+                log.error(`Failed to fetch API page ${page}: ${lastGraphQlError || 'Unknown API error'}`);
+                log.warning(`Stopping pagination because the HTML fallback also failed: ${fallbackError?.message || 'Unknown HTML fallback error'}`);
+                log.warning(`Firefox browser recovery also failed: ${browserError?.message || 'Unknown browser recovery error'}`);
+                break;
+            }
         }
     }
 
@@ -800,6 +964,9 @@ if (recoveredRetryCount > 0) {
 }
 if (htmlFallbackCount > 0) {
     log.info(`Embedded page-state fallback handled ${htmlFallbackCount} page${htmlFallbackCount === 1 ? '' : 's'}.`);
+}
+if (browserFallbackCount > 0) {
+    log.info(`Firefox browser recovery handled ${browserFallbackCount} page${browserFallbackCount === 1 ? '' : 's'}.`);
 }
 log.info(`Scraper completed. Total saved: ${savedCount}`);
 await Actor.exit();
