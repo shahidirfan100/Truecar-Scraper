@@ -2,7 +2,6 @@ import { Dataset } from 'crawlee';
 import { Actor, log } from 'apify';
 import { gotScraping } from 'got-scraping';
 import { readFile } from 'node:fs/promises';
-import { firefox } from 'playwright';
 import { CookieJar } from 'tough-cookie';
 
 const PAGE_SIZE = 30;
@@ -32,12 +31,6 @@ const WARM_UP_HEADERS = {
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
     'Upgrade-Insecure-Requests': '1',
 };
-
-const FIREFOX_USER_AGENTS = [
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:147.0) Gecko/20100101 Firefox/147.0',
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.7; rv:147.0) Gecko/20100101 Firefox/147.0',
-    'Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0',
-];
 
 const SEARCH_LISTINGS_QUERY = `
 query SearchListings($filters: MarketplaceListingFilters!, $first: Int, $after: String, $sort: ListingsSort) {
@@ -147,7 +140,6 @@ const toPositiveInt = (value) => {
 };
 
 const createProxySessionId = () => `truecar_${Date.now()}_${Math.floor(Math.random() * 1_000_000)}`;
-const getRandomFirefoxUserAgent = () => FIREFOX_USER_AGENTS[Math.floor(Math.random() * FIREFOX_USER_AGENTS.length)];
 
 const parseStartUrl = (startUrl) => {
     if (!startUrl) return {};
@@ -265,9 +257,22 @@ const mergeCookiePairs = (...cookieStrings) => {
 
 const isAuthRelatedError = (message) => /Missing JWT|UNAUTHENTICATED|Unexpected token '<'|Access Denied|Captcha/i.test(String(message || ''));
 const isRetryableNetworkError = (message) => /Timeout|ECONNRESET|EAI_AGAIN|socket hang up/i.test(String(message || ''));
-const isHtmlChallengeError = (message) => /Received HTML|Unexpected token ["']<|Access Denied|Captcha/i.test(String(message || ''));
+const isHtmlChallengeError = (message) => /Challenge HTML|Received HTML|Unexpected token ["']<|Access Denied|Captcha/i.test(String(message || ''));
 const isHtmlResponse = (body, contentType) => /text\/html/i.test(String(contentType || '')) || /^\s*</.test(String(body || ''));
 const hasAuthCookies = (cookieHeader) => /(?:^|;\s*)_abp_auth_[ps]=/i.test(String(cookieHeader || ''));
+const isChallengePage = (html) => {
+    const text = String(html || '').toLowerCase();
+    if (!text || text.includes('__next_data__')) return false;
+
+    return [
+        'access denied',
+        'verify you are human',
+        'captcha',
+        'cloudflare',
+        'request unsuccessful',
+        'blocked',
+    ].some((marker) => text.includes(marker));
+};
 
 const chunkItems = (items, size) => {
     const chunks = [];
@@ -360,100 +365,6 @@ const extractSearchPageFromHtml = ({ html, expectedOffset, makeSlug, modelSlug }
     return resolveApolloValue(apolloState[preferredKey], apolloState);
 };
 
-const parseProxyUrlForPlaywright = (proxyUrl) => {
-    if (!proxyUrl) return undefined;
-
-    try {
-        const parsed = new URL(proxyUrl);
-        return {
-            server: `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ''}`,
-            username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
-            password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-        };
-    } catch {
-        return undefined;
-    }
-};
-
-const syncBrowserCookiesToJar = async (cookieJar, cookies) => {
-    for (const cookie of cookies) {
-        if (!cookie?.name || cookie.value === undefined) continue;
-
-        const normalizedDomain = String(cookie.domain || '').replace(/^\./, '');
-        const cookieUrl = `${cookie.secure ? 'https' : 'http'}://${normalizedDomain || 'www.truecar.com'}${cookie.path || '/'}`;
-        const serializedCookie = `${cookie.name}=${cookie.value}; Domain=${normalizedDomain || 'www.truecar.com'}; Path=${cookie.path || '/'}${cookie.secure ? '; Secure' : ''}`;
-
-        try {
-            await cookieJar.setCookie(serializedCookie, cookieUrl);
-        } catch {
-            // Ignore malformed browser cookies and keep the rest of the session.
-        }
-    }
-};
-
-const recoverSessionWithBrowser = async ({
-    pageUrl,
-    proxyUrl,
-    makeSlug,
-    modelSlug,
-    expectedOffset,
-}) => {
-    const browser = await firefox.launch({
-        headless: true,
-        proxy: parseProxyUrlForPlaywright(proxyUrl),
-    });
-
-    try {
-        const context = await browser.newContext({
-            userAgent: getRandomFirefoxUserAgent(),
-            locale: 'en-US',
-        });
-
-        const page = await context.newPage();
-        await page.route('**/*', async (route) => {
-            const type = route.request().resourceType();
-            if (['image', 'media', 'font'].includes(type)) {
-                await route.abort();
-                return;
-            }
-
-            await route.continue();
-        });
-
-        await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-
-        const html = await page.content();
-        const searchPage = extractSearchPageFromHtml({
-            html,
-            expectedOffset,
-            makeSlug,
-            modelSlug,
-        });
-        const cookies = await context.cookies('https://www.truecar.com');
-        const cookieJar = new CookieJar();
-        await syncBrowserCookiesToJar(cookieJar, cookies);
-
-        const cookieHeader = cookies
-            .filter((cookie) => cookie?.name)
-            .map((cookie) => `${cookie.name}=${cookie.value}`)
-            .join('; ');
-
-        if (!searchPage?.edges?.length && !hasAuthCookies(cookieHeader)) {
-            throw new Error('Browser recovery did not reach a listings page or auth cookies.');
-        }
-
-        return {
-            cookieHeader,
-            cookieJar,
-            hasListingsState: Boolean(searchPage?.edges?.length),
-            searchPage,
-        };
-    } finally {
-        await browser.close();
-    }
-};
-
 const loadSchemaProperties = async () => {
     try {
         const rawSchema = await readFile('.actor/input_schema.json', 'utf8');
@@ -489,8 +400,19 @@ const fetchWarmUpCookies = async ({ warmUpUrl, proxyUrl }) => {
                     proxyUrl,
                     cookieJar,
                     headers: WARM_UP_HEADERS,
+                    throwHttpErrors: false,
                     timeout: { request: 45000 },
                 });
+
+                if ((response.statusCode || 0) >= 400) {
+                    lastErrorMessage = `Warm-up HTTP ${response.statusCode}`;
+                    continue;
+                }
+
+                if (isChallengePage(response.body)) {
+                    lastErrorMessage = 'Warm-up returned a challenge page';
+                    continue;
+                }
 
                 const headerCookies = extractCookieHeader(response.headers['set-cookie']);
                 const jarCookies = await cookieJar.getCookieString('https://www.truecar.com/');
@@ -522,8 +444,17 @@ const fetchSearchPageFromHtml = async ({ pageNumber, pageUrl, proxyUrl, cookieJa
             ...WARM_UP_HEADERS,
             'Referer': referer,
         },
+        throwHttpErrors: false,
         timeout: { request: 45000 },
     });
+
+    if ((response.statusCode || 0) >= 400) {
+        throw new Error(`HTML fallback HTTP ${response.statusCode}`);
+    }
+
+    if (isChallengePage(response.body)) {
+        throw new Error('Challenge page received in HTML fallback response.');
+    }
 
     const searchPage = extractSearchPageFromHtml({
         html: response.body,
@@ -564,10 +495,18 @@ const fetchSearchPage = async ({ filters, after, proxyUrl, cookieHeader, cookieJ
             ...(cookieHeader ? { Cookie: cookieHeader } : {}),
         },
         json: payload,
+        throwHttpErrors: false,
         timeout: { request: 45000 },
     });
 
+    if ((response.statusCode || 0) >= 400) {
+        throw new Error(`GraphQL HTTP ${response.statusCode}`);
+    }
+
     if (isHtmlResponse(response.body, response.headers['content-type'])) {
+        if (isChallengePage(response.body)) {
+            throw new Error(`Challenge HTML response from GraphQL (HTTP ${response.statusCode || 200}).`);
+        }
         throw new Error('Received HTML instead of JSON from GraphQL.');
     }
 
@@ -728,24 +667,6 @@ const warmUpUrl = startUrl || buildListingsUrl({
 });
 
 let { cookieHeader, cookieJar, hasListingsState } = await fetchWarmUpCookies({ warmUpUrl, proxyUrl: activeProxyUrl });
-if (!hasAuthCookies(cookieHeader) && !hasListingsState) {
-    try {
-        const browserRecovered = await recoverSessionWithBrowser({
-            pageUrl: warmUpUrl,
-            proxyUrl: activeProxyUrl,
-            makeSlug,
-            modelSlug,
-            expectedOffset: 0,
-        });
-        cookieHeader = browserRecovered.cookieHeader || cookieHeader;
-        cookieJar = browserRecovered.cookieJar || cookieJar;
-        hasListingsState = browserRecovered.hasListingsState;
-        log.info('Recovered initial session using Firefox browser warm-up.');
-    } catch (error) {
-        log.warning(`Firefox browser warm-up failed: ${error?.message || 'Unknown browser warm-up error'}`);
-    }
-}
-
 if (!hasAuthCookies(cookieHeader)) {
     log.warning(hasListingsState
         ? 'Warm-up did not produce cookies. API retries will continue and HTML fallback is ready.'
@@ -760,17 +681,18 @@ let afterCursor = null;
 const seenIds = new Set();
 let recoveredRetryCount = 0;
 let htmlFallbackCount = 0;
-let browserFallbackCount = 0;
 
 const refreshSession = async () => {
     const candidates = [];
 
     if (proxyConfiguration) {
-        const nextSessionId = createProxySessionId();
-        candidates.push({
-            proxyUrl: await proxyConfiguration.newUrl(nextSessionId),
-            proxySessionId: nextSessionId,
-        });
+        for (let i = 0; i < 3; i++) {
+            const nextSessionId = createProxySessionId();
+            candidates.push({
+                proxyUrl: await proxyConfiguration.newUrl(nextSessionId),
+                proxySessionId: nextSessionId,
+            });
+        }
         candidates.push({
             proxyUrl: undefined,
             proxySessionId: undefined,
@@ -784,7 +706,7 @@ const refreshSession = async () => {
 
     for (const candidate of candidates) {
         const refreshed = await fetchWarmUpCookies({ warmUpUrl, proxyUrl: candidate.proxyUrl });
-        if (refreshed.cookieHeader || refreshed.hasListingsState) {
+        if (hasAuthCookies(refreshed.cookieHeader) || refreshed.hasListingsState) {
             if (proxyConfiguration && candidate.proxyUrl === undefined) {
                 log.warning('Proxy warm-up failed; temporarily falling back to direct connection.');
             }
@@ -795,30 +717,6 @@ const refreshSession = async () => {
                 proxySessionId: candidate.proxySessionId,
                 hasListingsState: refreshed.hasListingsState,
             };
-        }
-
-        try {
-            const browserRecovered = await recoverSessionWithBrowser({
-                pageUrl: warmUpUrl,
-                proxyUrl: candidate.proxyUrl,
-                makeSlug,
-                modelSlug,
-                expectedOffset: 0,
-            });
-
-            if (proxyConfiguration && candidate.proxyUrl === undefined) {
-                log.warning('HTTP warm-up failed; temporarily falling back to direct Firefox browser recovery.');
-            }
-
-            return {
-                cookieHeader: browserRecovered.cookieHeader,
-                cookieJar: browserRecovered.cookieJar,
-                proxyUrl: candidate.proxyUrl,
-                proxySessionId: candidate.proxySessionId,
-                hasListingsState: browserRecovered.hasListingsState,
-            };
-        } catch {
-            // Try the next candidate.
         }
     }
 
@@ -833,7 +731,6 @@ const refreshSession = async () => {
 
 while (savedCount < resultsWanted && page <= pageLimit) {
     let searchPage;
-    let dataSource = 'graphql';
     let retriesUsed = 0;
     let lastGraphQlError = '';
     for (let attempt = 1; attempt <= 6; attempt++) {
@@ -850,7 +747,9 @@ while (savedCount < resultsWanted && page <= pageLimit) {
         } catch (error) {
             const errorMessage = error?.message || 'Unknown API error';
             lastGraphQlError = errorMessage;
-            const shouldRefreshSession = isAuthRelatedError(errorMessage) || isRetryableNetworkError(errorMessage);
+            const shouldRefreshSession = isAuthRelatedError(errorMessage)
+                || isRetryableNetworkError(errorMessage)
+                || isHtmlChallengeError(errorMessage);
             if (shouldRefreshSession) {
                 const refreshed = await refreshSession();
                 cookieHeader = refreshed.cookieHeader || cookieHeader;
@@ -858,10 +757,6 @@ while (savedCount < resultsWanted && page <= pageLimit) {
                 activeProxyUrl = refreshed.proxyUrl;
                 activeProxySessionId = refreshed.proxySessionId;
                 hasListingsState = refreshed.hasListingsState;
-            }
-
-            if (isHtmlChallengeError(errorMessage) && attempt >= 2) {
-                break;
             }
 
             if (attempt === 6) {
@@ -879,41 +774,39 @@ while (savedCount < resultsWanted && page <= pageLimit) {
     }
 
     if (!searchPage) {
-        try {
-            searchPage = await fetchSearchPageFromHtml({
-                pageNumber: page,
-                pageUrl: buildListingsPageUrl(warmUpUrl, page),
-                proxyUrl: activeProxyUrl,
-                cookieJar,
-                referer: warmUpUrl,
-                makeSlug,
-                modelSlug,
-            });
-            dataSource = 'html-fallback';
-            htmlFallbackCount += 1;
-            log.warning(`GraphQL failed on page ${page}${lastGraphQlError ? `: ${lastGraphQlError}` : ''}. Falling back to embedded page state.`);
-        } catch (fallbackError) {
+        let htmlRecovered = false;
+        let htmlFallbackErrorMessage = '';
+
+        for (let fallbackAttempt = 1; fallbackAttempt <= 3; fallbackAttempt++) {
             try {
-                const browserRecovered = await recoverSessionWithBrowser({
+                searchPage = await fetchSearchPageFromHtml({
+                    pageNumber: page,
                     pageUrl: buildListingsPageUrl(warmUpUrl, page),
                     proxyUrl: activeProxyUrl,
+                    cookieJar,
+                    referer: warmUpUrl,
                     makeSlug,
                     modelSlug,
-                    expectedOffset: (page - 1) * PAGE_SIZE,
                 });
-                searchPage = browserRecovered.searchPage;
-                cookieHeader = browserRecovered.cookieHeader || cookieHeader;
-                cookieJar = browserRecovered.cookieJar || cookieJar;
-                hasListingsState = browserRecovered.hasListingsState;
-                dataSource = 'browser-fallback';
-                browserFallbackCount += 1;
-                log.warning(`GraphQL and HTTP HTML fallback failed on page ${page}. Firefox browser recovery succeeded.`);
-            } catch (browserError) {
-                log.error(`Failed to fetch API page ${page}: ${lastGraphQlError || 'Unknown API error'}`);
-                log.warning(`Stopping pagination because the HTML fallback also failed: ${fallbackError?.message || 'Unknown HTML fallback error'}`);
-                log.warning(`Firefox browser recovery also failed: ${browserError?.message || 'Unknown browser recovery error'}`);
+                htmlRecovered = true;
+                htmlFallbackCount += 1;
+                log.warning(`GraphQL failed on page ${page}${lastGraphQlError ? `: ${lastGraphQlError}` : ''}. HTML fallback succeeded on attempt ${fallbackAttempt}/3.`);
                 break;
+            } catch (fallbackError) {
+                htmlFallbackErrorMessage = fallbackError?.message || 'Unknown HTML fallback error';
+                const refreshed = await refreshSession();
+                cookieHeader = refreshed.cookieHeader || cookieHeader;
+                cookieJar = refreshed.cookieJar || cookieJar;
+                activeProxyUrl = refreshed.proxyUrl;
+                activeProxySessionId = refreshed.proxySessionId;
+                hasListingsState = refreshed.hasListingsState;
             }
+        }
+
+        if (!htmlRecovered) {
+            log.error(`Failed to fetch API page ${page}: ${lastGraphQlError || 'Unknown API error'}`);
+            log.warning(`Stopping pagination because the HTML fallback also failed after retries: ${htmlFallbackErrorMessage}`);
+            break;
         }
     }
 
@@ -964,9 +857,6 @@ if (recoveredRetryCount > 0) {
 }
 if (htmlFallbackCount > 0) {
     log.info(`Embedded page-state fallback handled ${htmlFallbackCount} page${htmlFallbackCount === 1 ? '' : 's'}.`);
-}
-if (browserFallbackCount > 0) {
-    log.info(`Firefox browser recovery handled ${browserFallbackCount} page${browserFallbackCount === 1 ? '' : 's'}.`);
 }
 log.info(`Scraper completed. Total saved: ${savedCount}`);
 await Actor.exit();

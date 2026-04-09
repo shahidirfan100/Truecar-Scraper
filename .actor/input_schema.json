@@ -51,7 +51,8 @@
             "description": "Use Apify Proxy (Residential recommended).",
             "editor": "proxy",
             "default": {
-                "useApifyProxy": true
+                "useApifyProxy": true,
+                "apifyProxyGroups": ["RESIDENTIAL"]
             }
         }
     },
