@@ -1,36 +1,47 @@
 ## Selected API
+
 - Endpoint: `https://www.truecar.com/graphql`
 - Method: `POST`
-- Auth: No user login or API key required. Requires first-party session cookies from a normal TrueCar page request.
-- Pagination: `first` + `offset` on `marketplaceListingSearch`
-- Main operation used: `SearchListings`
+- Auth: No user login or API key. The endpoint requires first-party consumer session cookies from a normal TrueCar page warm-up request.
+- Pagination: GraphQL cursor pagination with `first` and `after`.
+- Main operation: `SearchListings`
+- HTTP client: Works with `gotScraping` when the warm-up session is accepted.
 
-### Request Notes
-- Warm up once with:
-  - `GET https://www.truecar.com/used-cars-for-sale/listings/...`
-  - capture `Set-Cookie` values (notably `_abp_auth_p`, `_abp_auth_s`)
-- Then call GraphQL with:
-  - header `authorization-mode: consumer`
-  - header `x-gql-operation-name: SearchListings`
-  - `Cookie` header from warm-up response
+## Discovery Summary
 
-### Resilience Notes
-- Use a sticky Apify proxy session for the warm-up request and the subsequent GraphQL call so both requests stay on the same IP identity.
-- If GraphQL responds with HTML instead of JSON, recover from the listing page's embedded `__NEXT_DATA__` / `__APOLLO_STATE__` payload and continue pagination from that state.
-- Stay API-first with `got-scraping` only: rotate proxy sessions, re-run warm-up, and retry GraphQL with refreshed cookies before stopping.
+URLScan public search for `domain:truecar.com` showed recent scans of the root domain were blocked by TrueCar's protection layer, while older successful scans confirmed a structured JavaScript application backed by GraphQL. Direct tests against legacy `/abp/api/vehicles/used/listings` endpoints returned `404`, so they were rejected. Direct tests against `https://www.truecar.com/graphql` returned JSON and the expected `marketplaceListingSearch` error shape, confirming the endpoint and operation were live but required a runtime consumer session.
 
-### Fields Available (API)
+## Request Notes
+
+- Warm up once with a TrueCar listings URL such as `https://www.truecar.com/used-cars-for-sale/listings/chevrolet/malibu/`.
+- Preserve the `CookieJar` and merged `Set-Cookie` values from the warm-up request.
+- Send the GraphQL request with:
+  - `authorization-mode: consumer`
+  - `x-gql-operation-name: SearchListings`
+  - `Origin: https://www.truecar.com`
+  - the same session cookies from warm-up
+- Keep the same proxy session for warm-up and GraphQL so the session identity is stable.
+
+## Rejected Candidates
+
+- `/abp/api/vehicles/used/listings...`: rejected because live tests returned `404`.
+- HTML parsing / embedded page state: rejected as the primary path because the actor should extract from the structured API directly.
+- Browser automation: reserved as a last resort only; the implemented actor does not need it for normal API extraction.
+
+## Fields Available
+
 - Listing meta: `id`, `cursor`, `isMultiLocation`, `tcplusEligible`, `distanceRetailing`, `saved`, `partnerPreferred`
 - Vehicle core: `vin`, `year`, `make`, `model`, `style`, `trimName`, `mileage`, `condition`, `bodyStyle`
 - Vehicle specs: `engine`, `fuelType`, `transmission`, `driveType`, `electricRange`
-- Colors/features: `exteriorColor`, `interiorColor`, `keyFeatures`
+- Colors and features: `exteriorColor`, `interiorColor`, `keyFeatures`
 - MPG: `combined`, `city`, `highway`
 - Pricing: `listPrice`, `baseMsrp`, `totalMsrp`, `exclusion`, `discountLabel`, `subTotal`
-- Quality/history: `priceQuality`, `accidentCount`, `ownerCount`, `isCleanTitle`
-- Dealer/location: `dealership id`, `databaseId`, `name`, `parentDealershipName`, `city`, `state`
-- Media: all available image URLs + dimensions by requesting a high gallery cap with `galleryImages(galleryImagesCount: 50)` and saving every returned edge
+- Quality and history: `priceQuality`, `accidentCount`, `ownerCount`, `isCleanTitle`
+- Dealer and location: `dealership.id`, `dealership.databaseId`, `name`, `parentDealershipName`, `city`, `state`
+- Media: gallery image URLs and image dimensions
 
-### Fields Previously Missing in Actor (Now Added)
+## Fields Added Over Legacy Output
+
 - `make_slug`, `model_slug`, `make_id`, `model_id`, `style_id`
 - `drive_type`, `electric_range`, `body_style`, `certified_pre_owned`
 - `base_msrp`, `total_msrp`, `price_exclusion`, `price_discount_label`, `subtotal`
@@ -41,15 +52,14 @@
 - `location_city`, `location_state`, `image_urls`, `image_count`
 - `is_multi_location`, `tcplus_eligible`, `distance_retailing`, `is_saved`, `partner_preferred`, `cursor`
 
-### Field Count Comparison
-- Previous actor output: ~18 primary fields
-- New API output: ~45+ fields
+## API Score
 
-### API Scoring
-- Returns JSON directly: `+30`
-- More than 15 unique fields: `+25`
-- No login/API key required: `+20`
-- Built-in pagination support: `+15`
-- Extends existing output fields: `+10`
+| Factor | Score |
+|---|---:|
+| Returns JSON directly | 30 |
+| More than 15 unique fields | 25 |
+| No login or user API key required | 20 |
+| Pagination support | 15 |
+| Matches and extends current fields | 10 |
 
-**Total score: 100**
+Total score: 100.

@@ -1,18 +1,24 @@
 {
   "name": "truecar-scraper",
   "version": "1.0",
-  "description": "Fast and efficient Truecar used car scraper using Cheerio and JSON extraction.",
+  "description": "Fast Truecar used car scraper with API-based extraction.",
   "type": "module",
   "dependencies": {
-    "apify": "^3.7.0",
-    "crawlee": "^3.16.0",
-    "cheerio": "^1.2.0",
+    "apify": "^3.7.2",
     "got-scraping": "^4.2.1",
-    "header-generator": "^2.1.80"
+    "tough-cookie": "^5.1.2"
+  },
+  "devDependencies": {
+    "@apify/eslint-config": "^1.1.0",
+    "eslint": "^9.31.0",
+    "eslint-config-prettier": "^10.1.8",
+    "prettier": "^3.6.2"
   },
   "scripts": {
     "start": "node src/main.js",
     "format": "prettier --write .",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
     "test": "echo \"No tests defined\""
   },
   "author": "Shahid Irfan",

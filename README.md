@@ -1,227 +1,139 @@
 # Truecar Used Car Scraper
 
-Extract comprehensive data from Truecar.com with ease. Collect used car listings including VIN, pricing, mileage, and technical specifications at scale. Perfect for market research, price monitoring, and automotive data analysis.
-
----
+Extract used car listings from Truecar for market research, pricing analysis, and inventory tracking. Collect vehicle, pricing, location, history, dealer, and image data with automated pagination and duplicate filtering.
 
 ## Features
 
-- **High-Performance Extraction** — Collects data with maximum speed and minimum resource usage.
-- **Advanced Filtering** — Narrow results by make, model, year range, and ZIP radius.
-- **Direct Link Support** — Paste any Truecar search result URL to start scraping immediately.
-- **Richer Vehicle Coverage** — Get VIN, trims, MPG, key features, accident and ownership signals, and image URLs.
-- **Auto-Healing Request Flow** — Keeps API calls on a sticky proxy session and falls back to embedded page state when TrueCar returns HTML instead of JSON.
-- **Automated Pagination** — Seamlessly navigates through multiple pages of results.
-- **Built-in Deduplication** — Automatically filters duplicate listings based on unique identifiers.
-
----
+- **Used vehicle listings** - Collect VIN, make, model, trim, year, mileage, and listing URL.
+- **Pricing details** - Capture list price, MSRP values, discounts, and market price quality.
+- **Vehicle specifications** - Gather fuel type, transmission, engine, drive type, MPG, colors, and key features.
+- **Dealer and location data** - Save dealership names, IDs, city, state, and parent dealership details.
+- **Clean output** - Duplicate listings and empty values are filtered before records are saved.
 
 ## Use Cases
 
 ### Price Monitoring
-Track the market value of specific car models over time. Identify the best times to buy or sell based on historical pricing trends from thousands of listings.
+Track Truecar prices for specific makes and models over time. Use scheduled runs to monitor changes in list price, mileage, and market price quality.
 
-### Inventory Analysis
-Analyze the availability and distribution of vehicle makes and models across different geographical locations using ZIP code filtering.
-
-### Competitor Research
-Monitor listing strategy and inventory levels of dealerships. Understand market gaps and emerging trends in the used car sector.
-
----
+### Inventory Research
+Build datasets of available used cars by manufacturer, model, year range, or search URL. Compare supply across locations and dealerships.
 
 ## Input Parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `startUrl` | String | No | — | Direct URL to a Truecar search results page |
-| `make` | String | No | `"chevrolet"` | Vehicle manufacturer slug (e.g., `honda`) |
-| `model` | String | No | `"malibu"` | Vehicle model slug (e.g., `civic`) |
-| `year_min` | Integer | No | — | Minimum production year filter |
-| `year_max` | Integer | No | — | Maximum production year filter |
-| `zip` | String | No | `"90210"` | US ZIP code for location-based filtering |
-| `search_radius_miles` | Integer | No | `75` | Radius used with ZIP filtering |
+| `startUrl` | String | No | - | Truecar used car search URL to collect |
+| `make` | String | No | `chevrolet` | Vehicle make slug such as `honda` |
+| `model` | String | No | `malibu` | Vehicle model slug such as `civic` |
+| `year_min` | Integer | No | - | Minimum vehicle year |
+| `year_max` | Integer | No | - | Maximum vehicle year |
 | `results_wanted` | Integer | No | `20` | Maximum number of listings to collect |
-| `max_pages` | Integer | No | `10` | Maximum number of result pages to crawl |
-
----
+| `proxyConfiguration` | Object | No | Residential proxy | Proxy settings for reliable collection |
 
 ## Output Data
 
-Each item in the dataset contains:
+Each item can include:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `listing_id` | String | Unique Truecar listing identifier |
-| `vin` | String | Vehicle Identification Number |
-| `year` | Number | Production year of the vehicle |
-| `make` | String | Vehicle manufacturer name |
-| `model` | String | Vehicle model name |
-| `trim` | String | Specific trim or edition |
-| `style` | String | Style/package label |
-| `price` | Number | Current listed price in USD |
-| `base_msrp` | Number | Base MSRP when available |
-| `total_msrp` | Number | Total MSRP when available |
-| `price_quality` | String | Relative pricing quality label |
-| `mileage` | Number | Total distance traveled |
-| `location` | String | City and state of the listing |
-| `location_city` | String | Listing city |
-| `location_state` | String | Listing state |
-| `dealership_id` | String | TrueCar dealership identifier |
-| `exterior_color` | String | Outside paint color |
-| `interior_color` | String | Inside cabin color |
-| `fuel_type` | String | Engine fuel type (Gas, Electric, etc.) |
-| `transmission` | String | Gearbox type (Automatic, Manual) |
-| `body_style` | String | Vehicle body style |
-| `key_features` | Array | Highlighted vehicle features |
-| `mpg_city` | Number | EPA city MPG |
-| `mpg_highway` | Number | EPA highway MPG |
-| `mpg_combined` | Number | EPA combined MPG |
-| `accident_count` | Number | Reported accident count |
-| `owner_count` | Number | Reported owner count |
-| `is_clean_title` | Boolean | Clean title flag |
-| `image_urls` | Array | Listing image URLs |
-| `image_count` | Number | Number of fetched images |
-| `url` | String | Direct link to the listing page |
-
----
+| `listing_id`, `vin`, `url` | String | Listing identifiers and direct URL |
+| `year`, `make`, `model`, `trim`, `style` | String/Number | Vehicle identity and package details |
+| `price`, `base_msrp`, `total_msrp`, `price_quality` | Number/String | Pricing and market value signals |
+| `mileage`, `condition`, `body_style`, `certified_pre_owned` | Number/String/Boolean | Vehicle condition details |
+| `fuel_type`, `transmission`, `engine`, `drive_type` | String | Mechanical specifications |
+| `exterior_color`, `interior_color`, `key_features` | String/Array | Color and feature data |
+| `mpg_city`, `mpg_highway`, `mpg_combined` | Number | Fuel economy data |
+| `accident_count`, `owner_count`, `is_clean_title` | Number/Boolean | History indicators |
+| `dealership_name`, `dealership_id`, `location` | String | Seller and location details |
+| `image_url`, `image_urls`, `image_count` | String/Array/Number | Listing image data |
 
 ## Usage Examples
 
-### Search by Car Specifications
-
-Extract specific Honda Civics within a year range:
+### Search by Make and Model
 
 ```json
 {
     "make": "honda",
     "model": "civic",
-    "year_min": 2018,
-    "year_max": 2022,
     "results_wanted": 50
 }
 ```
 
-### Scraping a Specific Location
-
-Collect listings for a specific ZIP code:
+### Search by Year Range
 
 ```json
 {
-    "make": "ford",
-    "zip": "90210",
-    "search_radius_miles": 50,
-    "results_wanted": 25
-}
-```
-
-### Direct URL Extraction
-
-Collect items from a pre-configured Truecar search:
-
-```json
-{
-    "startUrl": "https://www.truecar.com/used-cars-for-sale/listings/tesla/model-3/",
+    "make": "toyota",
+    "model": "camry",
+    "year_min": 2020,
+    "year_max": 2023,
     "results_wanted": 100
 }
 ```
 
----
+### Use a Search URL
+
+```json
+{
+    "startUrl": "https://www.truecar.com/used-cars-for-sale/listings/tesla/model-3/",
+    "results_wanted": 25
+}
+```
 
 ## Sample Output
 
 ```json
 {
-  "listing_id": "Q29uc3VtZXJTdW1tYXJ5TGlzdGluZy0xRzFaRDVTVDhQRjE2MTg5MQ==",
-  "vin": "1G1ZD5ST8PF161891",
-  "year": 2023,
-  "make": "Chevrolet",
-  "model": "Malibu",
-  "trim": "LT",
-  "style": "LT",
-  "price": 9495,
-  "price_quality": "EXCELLENT",
-  "mileage": 99902,
-  "location": "Fort Myers, FL",
-  "dealership_name": "Carlux Fort Myers",
-  "exterior_color": "Gray",
-  "interior_color": "Black",
-  "fuel_type": "Gas",
-  "transmission": "Automatic",
-  "key_features": [
-    "Apple CarPlay",
-    "Android Auto",
-    "Backup Camera"
-  ],
-  "mpg_city": 27,
-  "mpg_highway": 35,
-  "accident_count": 0,
-  "owner_count": 1,
-  "is_clean_title": true,
-  "image_count": 5,
-  "url": "https://www.truecar.com/used-cars-for-sale/listing/1G1ZD5ST8PF161891/"
+    "listing_id": "Q29uc3VtZXJTdW1tYXJ5TGlzdGluZy0xRzFaRDVTODRFMTYxODkx",
+    "vin": "1G1ZD5ST8PF161891",
+    "year": 2023,
+    "make": "Chevrolet",
+    "model": "Malibu",
+    "trim": "LT",
+    "price": 9495,
+    "price_quality": "EXCELLENT",
+    "mileage": 99902,
+    "location": "Fort Myers, FL",
+    "dealership_name": "Carlux Fort Myers",
+    "fuel_type": "Gas",
+    "transmission": "Automatic",
+    "mpg_city": 27,
+    "mpg_highway": 35,
+    "accident_count": 0,
+    "owner_count": 1,
+    "is_clean_title": true,
+    "image_count": 12,
+    "url": "https://www.truecar.com/used-cars-for-sale/listing/1G1ZD5ST8PF161891/"
 }
 ```
 
----
-
 ## Tips for Best Results
 
-### Optimize for Reliability
-- **Use Residential Proxies** — For the highest success rates, use Apify's residential proxy groups.
-- **Start Small** — Run a test with fewer `results_wanted` (e.g., 20) to verify your settings.
-
-### Precise Car Matching
-- **Slug Format** — Ensure `make` and `model` are lowercase (e.g., `mercedes-benz` instead of `Mercedes Benz`).
-- **ZIP Accuracy** — Use a valid 5-digit ZIP code for accurate location-based results.
-
----
+### Use Precise Search Terms
+- Use lowercase make and model slugs, such as `ford` and `f-150`.
+- Provide a Truecar URL when you need location filters.
 
 ## Integrations
 
-Connect your data with:
-
-- **Google Sheets** — Export for real-time analysis
-- **Airtable** — Build searchable vehicle databases
-- **Slack** — Get alerts for new price drops
-- **Zapier** — Trigger automated marketing flows
-
-### Export Formats
-
-Download your vehicle data in:
-- **JSON** — For developers and system integration
-- **CSV** — For spreadsheet monitoring and reporting
-- **Excel** — For deep data analysis
-- **XML** — For legacy system compatibility
-
----
+- **Google Sheets** - Review prices and inventory in spreadsheets.
+- **Airtable** - Build searchable vehicle databases.
+- **Zapier** - Send new listings to other tools.
+- **Webhooks** - Deliver datasets to your own systems.
 
 ## Frequently Asked Questions
 
-### How fast is the data collection?
-The scraper is optimized for speed and can process large batches quickly while returning rich vehicle and dealership details.
+### Can I collect listings from a specific location?
+Yes. Use a Truecar search URL that already includes the location filter.
 
-### Can I scrape new cars too?
-This specific tool is optimized for used car listings. For new vehicle data, please check our other automotive scrapers.
+### Does the scraper remove duplicate listings?
+Yes. Records are deduplicated by VIN or listing ID before they are saved.
 
-### Are there any limits on search volume?
-You can collect as many listings as Truecar displays for your search query. The `results_wanted` parameter helps you manage your data budget.
+### Why are some fields missing?
+Some fields are only saved when Truecar provides them for that listing.
 
-### Does it handle price drops?
-Yes, by running the scraper on a schedule, you can monitor changes in the `price` field to detect discounts and price trends.
-
----
-
-## Support
-
-For issues or feature requests, contact support through the Apify Console.
-
-### Resources
-
-- [Apify Documentation](https://docs.apify.com/)
-- [Automating Scrapers](https://docs.apify.com/schedules)
-
----
+### Can I schedule recurring runs?
+Yes. Use Apify schedules to monitor inventory and price changes over time.
 
 ## Legal Notice
 
-This actor is designed for legitimate data collection purposes. Users are responsible for ensuring compliance with website terms of service and applicable laws.
+This actor is designed for legitimate data collection. Users are responsible for complying with Truecar terms, privacy rules, and applicable laws.
