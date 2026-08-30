@@ -4,7 +4,7 @@ ENV APIFY_LOG_LEVEL=INFO
 
 COPY --chown=myuser:myuser package*.json Dockerfile ./
 RUN npm --quiet set progress=false \
-	&& npm install --omit=dev --omit=optional \
+	&& npm install --omit=dev \
 	&& rm -r ~/.npm
 
 COPY --chown=myuser:myuser . ./

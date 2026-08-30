@@ -1,7 +1,6 @@
-import { readFile } from 'node:fs/promises';
 
 import { Actor, log } from 'apify';
-import { gotScraping } from 'got-scraping';
+import { Impit } from 'impit';
 import { CookieJar } from 'tough-cookie';
 
 const PAGE_SIZE = 30;
@@ -14,27 +13,14 @@ const PROXY_URL_TIMEOUT_MS = 10000;
 const WARM_UP_REQUEST_TIMEOUT_MS = 15000;
 const GRAPHQL_REQUEST_TIMEOUT_MS = 30000;
 
-const DEFAULT_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-    'Accept': '*/*',
-    'Accept-Language': 'en-US,en;q=0.9',
-};
-
-const GRAPHQL_HEADERS = {
-    ...DEFAULT_HEADERS,
-    'Accept': 'application/graphql-response+json, application/json;q=0.9, text/plain;q=0.8, */*;q=0.7',
-    'Cache-Control': 'no-cache',
-    'Pragma': 'no-cache',
-    'Sec-Fetch-Dest': 'empty',
-    'Sec-Fetch-Mode': 'cors',
-    'Sec-Fetch-Site': 'same-origin',
-};
-
-const WARM_UP_HEADERS = {
-    ...DEFAULT_HEADERS,
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-    'Upgrade-Insecure-Requests': '1',
-};
+const createHttpClient = ({ proxyUrl, cookieJar }) => new Impit({
+    browser: 'chrome',
+    ignoreTlsErrors: true,
+    followRedirects: true,
+    maxRedirects: 10,
+    cookieJar,
+    ...(proxyUrl ? { proxyUrl } : {}),
+});
 
 const SEARCH_LISTINGS_QUERY = `
 query SearchListings($filters: MarketplaceListingFilters!, $first: Int, $after: String, $sort: ListingsSort) {
@@ -165,8 +151,11 @@ const parseStartUrl = (startUrl) => {
         const url = new URL(startUrl);
         const segments = url.pathname.split('/').filter(Boolean);
         const listingsIdx = segments.indexOf('listings');
-        const makeSlug = listingsIdx >= 0 ? segments[listingsIdx + 1] : undefined;
-        const modelCandidate = listingsIdx >= 0 ? segments[listingsIdx + 2] : undefined;
+        const makeCandidate = listingsIdx >= 0 ? segments[listingsIdx + 1] : undefined;
+        const makeSlug = makeCandidate && !makeCandidate.startsWith('location-')
+            ? makeCandidate
+            : undefined;
+        const modelCandidate = makeSlug ? segments[listingsIdx + 2] : undefined;
         const modelSlug = modelCandidate && !modelCandidate.startsWith('location-')
             ? modelCandidate
             : undefined;
@@ -195,6 +184,18 @@ const parseStartUrl = (startUrl) => {
     }
 };
 
+const parseLocation = (value) => {
+    const normalized = String(value || '').trim();
+    if (!normalized) return undefined;
+
+    const match = normalized.match(/^(.+?)[,\s]+([a-z]{2})$/i);
+    if (!match) return undefined;
+
+    const city = toSlug(match[1]);
+    const state = toSlug(match[2]);
+    return city && state ? { city, state } : undefined;
+};
+
 const normalizeYearRange = (yearMin, yearMax) => {
     const min = toPositiveInt(yearMin);
     const max = toPositiveInt(yearMax);
@@ -208,46 +209,6 @@ const normalizeYearRange = (yearMin, yearMax) => {
 
     const singleYear = min || max;
     return { min: singleYear, max: singleYear };
-};
-
-const extractCookieHeader = (setCookieHeaders) => {
-    if (!setCookieHeaders) return '';
-
-    const headers = Array.isArray(setCookieHeaders)
-        ? setCookieHeaders
-        : [setCookieHeaders];
-
-    const cookieMap = new Map();
-    for (const header of headers) {
-        const pair = String(header).split(';')[0]?.trim();
-        if (!pair || !pair.includes('=')) continue;
-
-        const [name, ...valueParts] = pair.split('=');
-        const key = name.trim();
-        if (!key) continue;
-        cookieMap.set(key, `${key}=${valueParts.join('=').trim()}`);
-    }
-
-    return Array.from(cookieMap.values()).join('; ');
-};
-
-const mergeCookiePairs = (...cookieStrings) => {
-    const cookieMap = new Map();
-
-    for (const cookieString of cookieStrings) {
-        if (!cookieString) continue;
-        for (const rawPart of String(cookieString).split(';')) {
-            const part = rawPart.trim();
-            if (!part || !part.includes('=')) continue;
-
-            const [name, ...valueParts] = part.split('=');
-            const key = name.trim();
-            if (!key) continue;
-            cookieMap.set(key, `${key}=${valueParts.join('=').trim()}`);
-        }
-    }
-
-    return Array.from(cookieMap.values()).join('; ');
 };
 
 const buildListingsUrl = ({ makeSlug, modelSlug, withinRadius, yearRange }) => {
@@ -282,7 +243,8 @@ const isChallengePage = (html) => {
 
 const isHtmlResponse = (body, contentType) => /text\/html/i.test(String(contentType || '')) || /^\s*</.test(String(body || ''));
 const isAuthRelatedError = (message) => /Missing JWT|UNAUTHENTICATED|authorization|auth/i.test(String(message || ''));
-const isRetryableNetworkError = (message) => /Timeout|ECONNRESET|EAI_AGAIN|socket hang up|ETIMEDOUT/i.test(String(message || ''));
+const isRetryableNetworkError = (message) => /Timeout|timed out|ECONNRESET|EAI_AGAIN|socket hang up|ETIMEDOUT/i.test(String(message || ''));
+const isRetryableResponseError = (message) => /GraphQL HTTP (403|429|5\d{2})/i.test(String(message || ''));
 const hasAuthCookies = (cookieHeader) => /(?:^|;\s*)_abp_auth_[ps]=/i.test(String(cookieHeader || ''));
 
 const chunkItems = (items, size) => {
@@ -319,23 +281,6 @@ const cleanValue = (value) => {
 
 const cleanRecord = (record) => cleanValue(record) || {};
 
-const loadSchemaProperties = async () => {
-    try {
-        const rawSchema = await readFile('.actor/input_schema.json', 'utf8');
-        const parsedSchema = JSON.parse(rawSchema);
-        return parsedSchema?.properties || {};
-    } catch {
-        return {};
-    }
-};
-
-const getSchemaFieldFallback = (schemaProperties, key) => {
-    const field = schemaProperties[key];
-    if (!field) return undefined;
-    if (field.default !== undefined) return field.default;
-    if (field.prefill !== undefined) return field.prefill;
-    return undefined;
-};
 
 const buildSearchPayload = ({ filters, after }) => ({
     operationName: GRAPHQL_OPERATION_NAME,
@@ -348,8 +293,19 @@ const buildSearchPayload = ({ filters, after }) => ({
     },
 });
 
+const extractMakeSlugs = (html) => {
+    const slugs = [...String(html || '').matchAll(/used-cars-for-sale\/listings\/([a-z0-9-]+)\//gi)]
+        .map((match) => match[1]);
+
+    return [...new Set(slugs)].filter((slug) => (
+        !/^(body|fuel|location|price)-/i.test(slug)
+        && slug !== 'inventory'
+    ));
+};
+
 const fetchWarmUpCookies = async ({ warmUpUrl, proxyUrl }) => {
     const cookieJar = new CookieJar();
+    const client = createHttpClient({ proxyUrl, cookieJar });
     const warmUpCandidates = Array.from(new Set([
         warmUpUrl,
         BASE_LISTINGS_URL,
@@ -362,29 +318,26 @@ const fetchWarmUpCookies = async ({ warmUpUrl, proxyUrl }) => {
         for (const candidateUrl of warmUpCandidates) {
             try {
                 log.info(`Warm-up request ${attempt}/2: ${candidateUrl}`);
-                const response = await gotScraping.get(candidateUrl, {
-                    proxyUrl,
-                    cookieJar,
-                    headers: WARM_UP_HEADERS,
-                    throwHttpErrors: false,
-                    timeout: { request: WARM_UP_REQUEST_TIMEOUT_MS },
+                const response = await client.fetch(candidateUrl, {
+                    timeout: WARM_UP_REQUEST_TIMEOUT_MS,
+                    redirect: 'follow',
                 });
+                const body = await response.text();
 
-                if ((response.statusCode || 0) >= 400) {
-                    lastErrorMessage = `Warm-up HTTP ${response.statusCode}`;
+                if (response.status >= 400) {
+                    lastErrorMessage = `Warm-up HTTP ${response.status}`;
                     continue;
                 }
 
-                if (isChallengePage(response.body)) {
+                if (isChallengePage(body)) {
                     lastErrorMessage = 'Warm-up returned a challenge page';
                     continue;
                 }
 
-                const headerCookies = extractCookieHeader(response.headers['set-cookie']);
-                const jarCookies = await cookieJar.getCookieString('https://www.truecar.com/');
-                const cookieHeader = mergeCookiePairs(headerCookies, jarCookies);
+                const cookieHeader = await cookieJar.getCookieString('https://www.truecar.com/');
+                const makeSlugs = extractMakeSlugs(body);
 
-                return { cookieHeader, cookieJar };
+                return { cookieHeader, cookieJar, client, makeSlugs };
             } catch (error) {
                 lastErrorMessage = error?.message || 'Unknown warm-up error';
             }
@@ -393,45 +346,48 @@ const fetchWarmUpCookies = async ({ warmUpUrl, proxyUrl }) => {
         log.warning(`Warm-up attempt ${attempt}/2 did not produce a usable session${lastErrorMessage ? `: ${lastErrorMessage}` : ''}`);
     }
 
-    return { cookieHeader: '', cookieJar };
+    return {
+        cookieHeader: '',
+        cookieJar,
+        client,
+        makeSlugs: [],
+    };
 };
 
-const fetchSearchPage = async ({ filters, after, proxyUrl, cookieHeader, cookieJar, referer }) => {
-    const response = await gotScraping.post(GRAPHQL_ENDPOINT, {
-        proxyUrl,
-        cookieJar,
+const fetchSearchPage = async ({ filters, after, client, referer }) => {
+    const response = await client.fetch(GRAPHQL_ENDPOINT, {
+        method: 'POST',
         headers: {
-            ...GRAPHQL_HEADERS,
             'Content-Type': 'application/json',
+            'Cache-Control': 'no-cache',
+            'Pragma': 'no-cache',
             'Origin': 'https://www.truecar.com',
             'Referer': referer,
             'x-gql-operation-name': GRAPHQL_OPERATION_NAME,
             'authorization-mode': 'consumer',
-            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
         },
-        json: buildSearchPayload({ filters, after }),
-        throwHttpErrors: false,
-        timeout: { request: GRAPHQL_REQUEST_TIMEOUT_MS },
+        body: JSON.stringify(buildSearchPayload({ filters, after })),
+        timeout: GRAPHQL_REQUEST_TIMEOUT_MS,
+        redirect: 'follow',
     });
+    const responseBody = await response.text();
 
-    if ((response.statusCode || 0) >= 400) {
-        throw new Error(`GraphQL HTTP ${response.statusCode}. Truecar usually blocks direct traffic; enable Apify Proxy with a working residential group.`);
+    if (response.status >= 400) {
+        throw new Error(`GraphQL HTTP ${response.status}. Truecar usually blocks direct traffic; enable Apify Proxy with a working residential group.`);
     }
 
-    if (isHtmlResponse(response.body, response.headers['content-type'])) {
-        if (isChallengePage(response.body)) {
-            throw new Error(`Challenge HTML response from GraphQL (HTTP ${response.statusCode || 200})`);
+    if (isHtmlResponse(responseBody, response.headers.get('content-type'))) {
+        if (isChallengePage(responseBody)) {
+            throw new Error(`Challenge HTML response from GraphQL (HTTP ${response.status || 200})`);
         }
         throw new Error('Received HTML instead of JSON from GraphQL');
     }
 
     let result;
     try {
-        result = typeof response.body === 'string'
-            ? JSON.parse(response.body)
-            : response.body;
+        result = JSON.parse(responseBody);
     } catch {
-        throw new Error(`Invalid JSON from GraphQL: ${String(response.body || '').slice(0, 120)}`);
+        throw new Error(`Invalid JSON from GraphQL: ${String(responseBody || '').slice(0, 120)}`);
     }
 
     if (result?.errors?.length) {
@@ -524,25 +480,26 @@ const mapEdgeToRecord = (edge) => {
 
 await Actor.init();
 
-const schemaProperties = await loadSchemaProperties();
-const input = (await Actor.getInput()) || {};
-const getResolvedInput = (key) => input[key] ?? getSchemaFieldFallback(schemaProperties, key);
-
-const startUrl = getResolvedInput('startUrl');
-const make = getResolvedInput('make');
-const model = getResolvedInput('model');
-const yearMinInput = getResolvedInput('year_min');
-const yearMaxInput = getResolvedInput('year_max');
-const resultsWantedInput = getResolvedInput('results_wanted');
-const proxyConfig = getResolvedInput('proxyConfiguration');
+const {
+    startUrl,
+    location,
+    make,
+    model,
+    year_min: yearMinInput,
+    year_max: yearMaxInput,
+    results_wanted: resultsWantedInput = 20,
+    proxyConfiguration: proxyConfig,
+} = (await Actor.getInput()) || {};
 
 const parsedFromUrl = parseStartUrl(startUrl);
-const makeSlug = toSlug(parsedFromUrl.makeSlug || make);
+const inputMakeSlug = toSlug(make);
+const locationFromMake = inputMakeSlug.match(/^location-([a-z-]+)-([a-z]{2})$/i);
+const inputLocation = parseLocation(location);
+const makeSlug = toSlug(parsedFromUrl.makeSlug || (locationFromMake ? '' : make));
 const modelSlug = toSlug(parsedFromUrl.modelSlug || model);
-
-if (!makeSlug) {
-    throw new Error('Missing make. Provide either `make` input or a valid `startUrl`.');
-}
+const withinRadius = inputLocation || parsedFromUrl.withinRadius || (locationFromMake
+    ? { city: toSlug(locationFromMake[1]), state: toSlug(locationFromMake[2]) }
+    : undefined);
 
 const yearRange = normalizeYearRange(
     yearMinInput ?? parsedFromUrl.yearMin,
@@ -554,39 +511,65 @@ if (!resultsWanted) {
     throw new Error('Missing or invalid input: results_wanted. Provide a positive integer in input.');
 }
 
-const proxyConfiguration = proxyConfig
+const hasCustomProxyUrls = Array.isArray(proxyConfig?.proxyUrls) && proxyConfig.proxyUrls.length > 0;
+const usesApifyProxy = Boolean(
+    proxyConfig?.useApifyProxy
+    || proxyConfig?.apifyProxyGroups?.length
+    || proxyConfig?.groups?.length,
+);
+const proxyConfiguration = proxyConfig && (usesApifyProxy || hasCustomProxyUrls)
     ? await withTimeout(
-        Actor.createProxyConfiguration(proxyConfig),
+        Actor.createProxyConfiguration({
+            ...proxyConfig,
+            ...(!hasCustomProxyUrls
+                && usesApifyProxy
+                && !proxyConfig.countryCode
+                && !proxyConfig.apifyProxyCountry
+                ? { countryCode: 'US' }
+                : {}),
+        }),
         PROXY_URL_TIMEOUT_MS,
         `Timed out while creating Apify Proxy configuration after ${PROXY_URL_TIMEOUT_MS / 1000}s`,
     )
     : undefined;
-let activeProxyUrl;
-
+const modelOnlySearch = Boolean(modelSlug && !makeSlug);
 const filters = {
     condition: 'USED',
     fallbackStrategy: 'SIMPLE',
     truecarPlus: false,
-    makeModelTrim: modelSlug
-        ? [{ makeSlug, modelSlug }]
-        : [{ makeSlug }],
 };
 
+if (makeSlug) {
+    filters.makeModelTrim = modelSlug
+        ? [{ makeSlug, modelSlug }]
+        : [{ makeSlug }];
+}
 if (yearRange) {
     filters.year = yearRange;
 }
-if (parsedFromUrl.withinRadius) {
-    filters.withinRadius = parsedFromUrl.withinRadius;
+if (withinRadius) {
+    filters.withinRadius = withinRadius;
 }
+
+const applyModelOnlyFilter = (makeSlugs) => {
+    if (!modelOnlySearch || !makeSlugs?.length) return;
+    filters.makeModelTrim = makeSlugs.map((makeSlugItem) => ({
+        makeSlug: makeSlugItem,
+        modelSlug,
+    }));
+};
 
 const warmUpUrl = startUrl || buildListingsUrl({
     makeSlug,
-    modelSlug,
-    withinRadius: parsedFromUrl.withinRadius,
+    modelSlug: makeSlug ? modelSlug : undefined,
+    withinRadius,
     yearRange,
 });
 
-log.info(`Starting API extraction for make="${makeSlug}"${modelSlug ? ` model="${modelSlug}"` : ''} with target=${resultsWanted}`);
+let targetDescription = 'all used vehicles';
+if (modelSlug) targetDescription = `model="${modelSlug}"`;
+if (makeSlug) targetDescription = `make="${makeSlug}"${modelSlug ? ` model="${modelSlug}"` : ''}`;
+log.info(`Starting API extraction for ${targetDescription} with target=${resultsWanted}`);
 log.info(proxyConfiguration ? 'Proxy configuration is enabled.' : 'Proxy configuration is disabled. Truecar may block direct requests.');
 
 const createProxyUrl = async () => {
@@ -603,6 +586,7 @@ const createProxyUrl = async () => {
 
 const refreshSession = async () => {
     const candidates = [];
+    let fallbackSession;
 
     if (proxyConfiguration) {
         for (let i = 0; i < 3; i++) {
@@ -626,7 +610,13 @@ const refreshSession = async () => {
             proxyUrl: candidate.proxyUrl,
         });
 
-        if (refreshed.cookieHeader) {
+        if (refreshed.cookieHeader && !fallbackSession) {
+            fallbackSession = {
+                ...refreshed,
+                proxyUrl: candidate.proxyUrl,
+            };
+        }
+        if (hasAuthCookies(refreshed.cookieHeader)) {
             return {
                 ...refreshed,
                 proxyUrl: candidate.proxyUrl,
@@ -634,19 +624,23 @@ const refreshSession = async () => {
         }
     }
 
+    if (fallbackSession) return fallbackSession;
+
+    const cookieJar = new CookieJar();
+    const proxyUrl = candidates[0]?.proxyUrl;
+
     return {
         cookieHeader: '',
-        cookieJar: new CookieJar(),
-        proxyUrl: candidates[0]?.proxyUrl,
+        cookieJar,
+        client: createHttpClient({ proxyUrl, cookieJar }),
+        makeSlugs: [],
     };
 };
 
 const initialSession = await refreshSession();
-let {
-    cookieHeader,
-    cookieJar,
-} = initialSession;
-activeProxyUrl = initialSession.proxyUrl;
+const { cookieHeader } = initialSession;
+let { client: httpClient } = initialSession;
+applyModelOnlyFilter(initialSession.makeSlugs);
 
 if (!hasAuthCookies(cookieHeader)) {
     log.warning('Warm-up did not produce first-party auth cookies. GraphQL will still be attempted and retried with fresh sessions.');
@@ -659,7 +653,10 @@ let recoveredRetryCount = 0;
 let duplicateCount = 0;
 let skippedEmptyCount = 0;
 const seenIds = new Set();
-const pageLimit = Math.max(1, Math.min(200, Math.ceil(resultsWanted / PAGE_SIZE) + 2));
+const modelOnlyFilterAvailable = modelOnlySearch && Boolean(initialSession.makeSlugs?.length);
+const pageLimit = modelOnlySearch && !modelOnlyFilterAvailable
+    ? 200
+    : Math.max(1, Math.min(200, Math.ceil(resultsWanted / PAGE_SIZE) + 2));
 
 while (savedCount < resultsWanted && page <= pageLimit) {
     let searchPage;
@@ -669,15 +666,16 @@ while (savedCount < resultsWanted && page <= pageLimit) {
             searchPage = await fetchSearchPage({
                 filters,
                 after: afterCursor,
-                proxyUrl: activeProxyUrl,
-                cookieHeader,
-                cookieJar,
+                client: httpClient,
                 referer: warmUpUrl,
             });
             break;
         } catch (error) {
             const errorMessage = error?.message || 'Unknown API error';
-            const canRefresh = isAuthRelatedError(errorMessage) || isRetryableNetworkError(errorMessage) || /Challenge HTML/i.test(errorMessage);
+            const canRefresh = isAuthRelatedError(errorMessage)
+                || isRetryableNetworkError(errorMessage)
+                || isRetryableResponseError(errorMessage)
+                || /Challenge HTML/i.test(errorMessage);
 
             if (!canRefresh || attempt === 5) {
                 throw new Error(`GraphQL extraction failed on page ${page}: ${errorMessage}`);
@@ -685,9 +683,8 @@ while (savedCount < resultsWanted && page <= pageLimit) {
 
             log.warning(`GraphQL request failed on page ${page} (attempt ${attempt}/5): ${errorMessage}`);
             const refreshed = await refreshSession();
-            cookieHeader = refreshed.cookieHeader;
-            cookieJar = refreshed.cookieJar;
-            activeProxyUrl = refreshed.proxyUrl;
+            httpClient = refreshed.client;
+            applyModelOnlyFilter(refreshed.makeSlugs);
             recoveredRetryCount += 1;
         }
     }
@@ -703,6 +700,9 @@ while (savedCount < resultsWanted && page <= pageLimit) {
         const item = mapEdgeToRecord(edge);
         const uniqueId = item.vin || item.listing_id;
 
+        if (modelOnlySearch && item.model_slug !== modelSlug) {
+            continue;
+        }
         if (!uniqueId) {
             skippedEmptyCount += 1;
             continue;
@@ -717,8 +717,17 @@ while (savedCount < resultsWanted && page <= pageLimit) {
     }
 
     if (!mapped.length) {
-        log.warning(`Page ${page} returned only duplicate or empty items. Stopping pagination to avoid spinning.`);
-        break;
+        const nextCursor = searchPage?.pageInfo?.endCursor;
+        if (!searchPage?.pageInfo?.hasNextPage || !nextCursor) {
+            log.info(modelOnlySearch
+                ? 'No more API pages contained the requested model.'
+                : 'No more unique API results returned.');
+            break;
+        }
+
+        afterCursor = nextCursor;
+        page += 1;
+        continue;
     }
 
     const remaining = resultsWanted - savedCount;

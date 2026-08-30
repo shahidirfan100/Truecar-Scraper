@@ -10,6 +10,13 @@
             "description": "Start scraping from a specific Truecar search URL.",
             "editor": "textfield"
         },
+        "location": {
+            "title": "Location",
+            "type": "string",
+            "description": "Optional city and two-letter state, for example Dallas, TX.",
+            "editor": "textfield",
+            "prefill": "Dallas, TX"
+        },
         "make": {
             "title": "Make",
             "type": "string",
@@ -46,9 +53,9 @@
             "editor": "number"
         },
         "proxyConfiguration": {
-            "title": "Proxy configuration",
+            "title": "Optional proxy configuration",
             "type": "object",
-            "description": "Use Apify Proxy (Residential recommended).",
+            "description": "Optional. US Residential Proxy is enabled by default; turn it off to use direct requests.",
             "editor": "proxy",
             "default": {
                 "useApifyProxy": true,

@@ -5,8 +5,8 @@
   "type": "module",
   "dependencies": {
     "apify": "^3.7.2",
-    "got-scraping": "^4.2.1",
-    "tough-cookie": "^5.1.2"
+    "impit": "^0.14.4",
+    "tough-cookie": "^6.0.2"
   },
   "devDependencies": {
     "@apify/eslint-config": "^1.1.0",
