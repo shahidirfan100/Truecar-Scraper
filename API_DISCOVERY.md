@@ -1,65 +1,148 @@
-## Selected API
+# TrueCar API Discovery
 
-- Endpoint: `https://www.truecar.com/graphql`
-- Method: `POST`
-- Auth: No user login or API key. The endpoint requires first-party consumer session cookies from a normal TrueCar page warm-up request.
-- Pagination: GraphQL cursor pagination with `first` and `after`.
-- Main operation: `SearchListings`
-- HTTP client: Works with `gotScraping` when the warm-up session is accepted.
+## Target
 
-## Discovery Summary
+Public TrueCar used-car marketplace: https://www.truecar.com/used-cars-for-sale/listings/
 
-URLScan public search for `domain:truecar.com` showed recent scans of the root domain were blocked by TrueCar's protection layer, while older successful scans confirmed a structured JavaScript application backed by GraphQL. Direct tests against legacy `/abp/api/vehicles/used/listings` endpoints returned `404`, so they were rejected. Direct tests against `https://www.truecar.com/graphql` returned JSON and the expected `marketplaceListingSearch` error shape, confirming the endpoint and operation were live but required a runtime consumer session.
+## Selected API (primary)
 
-## Request Notes
+- Endpoint: `POST https://www.truecar.com/graphql`
+- Operation: `SearchListings`
+- Auth: no login or API key. First-party consumer session cookies from a normal TrueCar page request.
+- HTTP client: `impit`, browser profile `chrome`, shared `CookieJar` for warm-up and GraphQL.
 
-- Warm up once with a TrueCar listings URL such as `https://www.truecar.com/used-cars-for-sale/listings/chevrolet/malibu/`.
-- Preserve the `CookieJar` and merged `Set-Cookie` values from the warm-up request.
-- Send the GraphQL request with:
-  - `authorization-mode: consumer`
-  - `x-gql-operation-name: SearchListings`
+## Request contract
+
+Warm-up once per session:
+
+- `GET` the resolved listings URL, for example
+  `https://www.truecar.com/used-cars-for-sale/listings/chevrolet/malibu/`
+- Keep the `CookieJar` populated by the response. The important cookies include
+  `_abp_auth_p` and `_abp_auth_s`.
+- Use the same client, cookie jar, and proxy session for the GraphQL call.
+
+GraphQL call:
+
+- `POST https://www.truecar.com/graphql`
+- Headers:
+  - `Content-Type: application/json`
   - `Origin: https://www.truecar.com`
-  - the same session cookies from warm-up
-- Keep the same proxy session for warm-up and GraphQL so the session identity is stable.
+  - `Referer: <warm-up URL>`
+  - `x-gql-operation-name: SearchListings`
+  - `authorization-mode: consumer`
+- Body: `{ operationName: "SearchListings", query, variables }`
+- Variables:
+  ```json
+  {
+    "filters": { "condition": "USED", "fallbackStrategy": "SIMPLE", "truecarPlus": false },
+    "first": 30,
+    "offset": 0,
+    "sort": "BEST_MATCH"
+  }
+  ```
+- The field arguments must be `filters`, `first`, `offset`, and `sort`. `dealType` is
+  optional and is not required.
 
-## Rejected Candidates
+## Response shape
 
-- `/abp/api/vehicles/used/listings...`: rejected because live tests returned `404`.
-- HTML parsing / embedded page state: rejected as the primary path because the actor should extract from the structured API directly.
-- Browser automation: reserved as a last resort only; the implemented actor does not need it for normal API extraction.
+`data.marketplaceListingSearch`:
 
-## Fields Available
+- `totalCount`
+- `pageInfo.hasNextPage`
+- `edges[]`:
+  - `cursor`
+  - `node.id`, `node.isMultiLocation`, `node.tcplusEligible`, `node.distanceRetailing`,
+    `node.saved`, `node.partnerPreferred`
+  - `node.pricing`: `listPrice`, `baseMsrp`, `totalMsrp`, `exclusion`, `discountLabel`, `subTotal`
+  - `node.marketAnalysis.priceQuality`
+  - `node.dealership`: `id`, `databaseId`, `name`, `parentDealershipName`,
+    `location.geolocation.city`, `location.geolocation.state`
+  - `node.vehicle`: `vin`, `year`, `make`, `model`, `style`, `mileage`, `condition`,
+    `bodyStyle`, `certifiedPreOwned`, `fuelType`, `transmission`, `engine`, `exteriorColor`,
+    `interiorColor`, `keyFeatures`, `mpg`
+  - `node.conditionHistory`: `accidentCount`, `ownerCount`, `isCleanTitle`
+  - `node.galleryImages.edges[].node`: `url`, `width`, `height`
 
-- Listing meta: `id`, `cursor`, `isMultiLocation`, `tcplusEligible`, `distanceRetailing`, `saved`, `partnerPreferred`
-- Vehicle core: `vin`, `year`, `make`, `model`, `style`, `trimName`, `mileage`, `condition`, `bodyStyle`
-- Vehicle specs: `engine`, `fuelType`, `transmission`, `driveType`, `electricRange`
-- Colors and features: `exteriorColor`, `interiorColor`, `keyFeatures`
-- MPG: `combined`, `city`, `highway`
-- Pricing: `listPrice`, `baseMsrp`, `totalMsrp`, `exclusion`, `discountLabel`, `subTotal`
-- Quality and history: `priceQuality`, `accidentCount`, `ownerCount`, `isCleanTitle`
-- Dealer and location: `dealership.id`, `dealership.databaseId`, `name`, `parentDealershipName`, `city`, `state`
-- Media: gallery image URLs and image dimensions
+## Pagination
 
-## Fields Added Over Legacy Output
+- Use the integer `offset` variable. Start at `0` and advance by the number of edges
+  returned (`30` for a full page).
+- Stop when `pageInfo.hasNextPage` is false, when no edges are returned, or when the
+  requested result count is reached.
+- Do **not** use `after` or `pageInfo.endCursor`. TrueCar accepts `after` but ignores it,
+  so every request returns the first page.
 
-- `make_slug`, `model_slug`, `make_id`, `model_id`, `style_id`
-- `drive_type`, `electric_range`, `body_style`, `certified_pre_owned`
-- `base_msrp`, `total_msrp`, `price_exclusion`, `price_discount_label`, `subtotal`
-- `price_quality`
-- `key_features`, `mpg_city`, `mpg_highway`, `mpg_combined`
-- `accident_count`, `owner_count`, `is_clean_title`
-- `dealership_id`, `dealership_database_id`, `parent_dealership_name`
-- `location_city`, `location_state`, `image_urls`, `image_count`
-- `is_multi_location`, `tcplus_eligible`, `distance_retailing`, `is_saved`, `partner_preferred`, `cursor`
+Evidence (2026-11-29, direct connection, chrome profile):
 
-## API Score
+| Request | Edges | First VIN | Overlap with offset 0 |
+|---|---:|---|---:|
+| `offset: 0` | 30 | `1G1ZD5ST7SF125120` | 30/30 |
+| `offset: 30` | 30 | `1G1ZD5ST9SF132165` | 0/30 |
+| `offset: 60` | 30 | `1G1ZD5ST8PF245743` | 0/30 |
+| `after: "MzA"` | 30 | `1G1ZD5ST7SF125120` | 30/30 |
 
-| Factor | Score |
-|---|---:|
-| Returns JSON directly | 30 |
-| More than 15 unique fields | 25 |
-| No login or user API key required | 20 |
-| Pagination support | 15 |
-| Matches and extends current fields | 10 |
+## Client profile matrix
 
-Total score: 100.
+| # | Profile | Headers | Result (2026-11-29) |
+|---|---|---|---|
+| 1 | `chrome` | impit defaults + `Origin`, `Referer`, `x-gql-operation-name`, `authorization-mode` | HTTP 200 JSON, 30 edges |
+| 2 | `chrome` | impit defaults only | not tested |
+| 3 | `firefox` | not tested | not tested |
+
+The winning row is #1. A US residential IP was used for the evidence above; the actor
+still defaults to Apify residential proxy for production runs.
+
+## Field mapping to dataset
+
+- `listing_id` -> `node.id`
+- `vin` -> `node.vehicle.vin`
+- `url` -> `https://www.truecar.com/used-cars-for-sale/listing/<vin>/`
+- `image_url` / `image_urls` / `image_count` -> `node.galleryImages.edges[].node.url`
+- `year`, `make`, `make_slug`, `make_id` -> `node.vehicle.year`, `node.vehicle.make`
+- `model`, `model_slug`, `model_id` -> `node.vehicle.model`
+- `trim`, `style`, `style_id`, `drive_type`, `electric_range` -> `node.vehicle.style`
+- `price`, `base_msrp`, `total_msrp`, `price_exclusion`, `price_discount_label`, `subtotal`
+  -> `node.pricing`
+- `price_quality` -> `node.marketAnalysis.priceQuality`
+- `mileage`, `condition`, `body_style`, `certified_pre_owned`, `fuel_type`, `transmission`,
+  `engine`, `exterior_color`, `interior_color`, `key_features` -> `node.vehicle`
+- `mpg_city`, `mpg_highway`, `mpg_combined` -> `node.vehicle.mpg`
+- `accident_count`, `owner_count`, `is_clean_title` -> `node.conditionHistory`
+- `dealership_id`, `dealership_database_id`, `dealership_name`, `parent_dealership_name`
+  -> `node.dealership`
+- `location_city`, `location_state`, `location` -> `node.dealership.location.geolocation`
+- `is_multi_location`, `tcplus_eligible`, `distance_retailing`, `is_saved`,
+  `partner_preferred` -> `node`
+- `cursor` -> `edge.cursor`
+
+## Rejected candidates
+
+- `after` cursor pagination: accepted by the schema but ignored; returns page one.
+- `page` or `offset` inside `filters`: HTTP 400.
+- `after: "MzA"` / `after: "30"`: same result as no cursor.
+- Legacy `/abp/api/vehicles/used/listings`: HTTP 404.
+- HTML parsing / embedded page state: not the primary path; it duplicates the API data.
+- Browser automation: not needed while the GraphQL endpoint accepts the warm-up session.
+
+## Failure log
+
+| Date | Symptom | Cause | Fix | Check that catches it |
+|---|---|---|---|---|
+| 2026-11-29 | Dataset repeated the same 30 listings; duplicate counter climbed | Actor sent GraphQL `after`; TrueCar ignores it and always returns offset 0 | Use integer `offset`, advanced by `edges.length` | Offset 0/30/60 returned zero overlap; a 60-item run saved 60 unique VINs |
+| 2026-11-29 | Make-only or location-only runs could inherit the default URL's make and model | New `startUrl` default contributed a make/model to every run | Explicit make, model, location, or year now ignores the URL's make/model | Default-input run stayed Chevrolet Malibu; make/model precedence check |
+
+## Cloud verification
+
+Deployed as `just_martin/truecar-scraper`, build `1.0.1`
+(actor `eEYcM6AqmS7e1I9c0`) on 2026-11-29. Residential proxy enabled.
+
+| Input | Items | Unique VINs | Unique IDs | Result |
+|---|---:|---:|---:|---|
+| `make=toyota, model=camry, results_wanted=60` | 60 | 60 | 60 | All Toyota Camry, no repeats |
+| `model=malibu, results_wanted=30` | 30 | 30 | 30 | All Chevrolet Malibu |
+| `location=Dallas, TX, results_wanted=20` | 20 | 20 | 20 | All locations TX, mixed makes |
+| default input, `results_wanted=20` | 20 | 20 | 20 | Mixed makes, generic URL |
+| `make=toyota, results_wanted=20` | 20 | 20 | 20 | All Toyota, mixed models |
+
+Runs: `ypxJknppOBujyi5jZ`, `EwReHPUq7dT7PLLiv`, `YOyuCv5m1wgrvGe8z`,
+`V3GP9Zb8NWJaYYPpm`, `tvtZUOK6imkBdsi91`. All `SUCCEEDED`.

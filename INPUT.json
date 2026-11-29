@@ -1,9 +1,0 @@
-{
-  "make": "chevrolet",
-  "model": "malibu",
-  "results_wanted": 20,
-  "proxyConfiguration": {
-    "useApifyProxy": true,
-    "apifyProxyGroups": ["RESIDENTIAL"]
-  }
-}

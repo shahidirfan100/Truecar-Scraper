@@ -84,13 +84,13 @@ Each dataset item represents one TrueCar used-vehicle listing. Some fields are o
 5. Run the Actor and review the dataset preview.
 6. Download the results or connect the dataset to your spreadsheet, database, webhook, or application.
 
-A complete TrueCar search URL is the best option when you need location, distance, or other filters that are already configured on the site. When a URL includes make and model path segments, those values take priority over the separate `make` and `model` inputs. For a location-only URL such as `listings/location-dallas-tx/`, also provide a valid `make` and optional `model`. Explicit `year_min` and `year_max` values take priority over year parameters in the URL.
+A complete TrueCar search URL is the best option when you need location, distance, or other filters that are already configured on the site. Separate `make`, `model`, `location`, and year inputs take priority over values in the URL, so use the URL by itself when you want its make and model. For a location-only URL such as `listings/location-dallas-tx/`, provide the `make` input; the URL still supplies the location.
 
 ## Input Parameters
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `startUrl` | String | No | None | Public TrueCar used-car search URL. Use this to preserve location, distance, make, model, and URL-based year filters. |
+| `startUrl` | String | No | All used-car listings | Public TrueCar used-car search URL. Use this to preserve location, distance, make, model, and URL-based year filters. Separate make, model, location, and year inputs take priority over the URL. |
 | `location` | String | No | None | Optional city and two-letter state, such as `Dallas, TX`. |
 | `make` | String | No | None | Optional vehicle make slug, such as `honda`, `toyota`, or `ford`. Combine it with `model`, or use it by itself to search across that make. |
 | `model` | String | No | None | Optional vehicle model slug, such as `civic`, `camry`, or `f-150`. It can be used with or without `make`. |
@@ -255,7 +255,7 @@ Yes. Set `useApifyProxy` to `false` in `proxyConfiguration` when you want to use
 
 ### Which input takes priority when I provide both a URL and separate filters?
 
-The make and model found in a valid `startUrl` take priority over the separate make and model fields. Explicit `year_min` and `year_max` values take priority over year values in the URL.
+Separate `make`, `model`, `location`, and year values take priority over values in `startUrl`. When you want the URL's make and model, leave those fields empty. Location and year from the URL are used when you do not supply them.
 
 ### How many listings can I collect?
 

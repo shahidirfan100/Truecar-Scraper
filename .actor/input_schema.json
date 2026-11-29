@@ -7,29 +7,28 @@
         "startUrl": {
             "title": "Start URL",
             "type": "string",
-            "description": "Start scraping from a specific Truecar search URL.",
-            "editor": "textfield"
+            "description": "Start scraping from a specific Truecar search URL. Separate make, model, location, and year inputs take priority over values in this URL.",
+            "editor": "textfield",
+            "default": "https://www.truecar.com/used-cars-for-sale/listings/",
+            "prefill": "https://www.truecar.com/used-cars-for-sale/listings/"
         },
         "location": {
             "title": "Location",
             "type": "string",
             "description": "Optional city and two-letter state, for example Dallas, TX.",
-            "editor": "textfield",
-            "prefill": "Dallas, TX"
+            "editor": "textfield"
         },
         "make": {
             "title": "Make",
             "type": "string",
             "description": "Car make (e.g., Chevrolet, Toyota).",
-            "editor": "textfield",
-            "prefill": "chevrolet"
+            "editor": "textfield"
         },
         "model": {
             "title": "Model",
             "type": "string",
             "description": "Car model (e.g., Malibu, Camry).",
-            "editor": "textfield",
-            "prefill": "malibu"
+            "editor": "textfield"
         },
         "year_min": {
             "title": "Minimum Year",
@@ -49,7 +48,6 @@
             "description": "The maximum number of results to collect.",
             "minimum": 1,
             "default": 20,
-            "prefill": 20,
             "editor": "number"
         },
         "proxyConfiguration": {

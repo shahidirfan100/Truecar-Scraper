@@ -23,12 +23,11 @@ const createHttpClient = ({ proxyUrl, cookieJar }) => new Impit({
 });
 
 const SEARCH_LISTINGS_QUERY = `
-query SearchListings($filters: MarketplaceListingFilters!, $first: Int, $after: String, $sort: ListingsSort) {
-  marketplaceListingSearch(filters: $filters, first: $first, after: $after, sort: $sort) {
+query SearchListings($filters: MarketplaceListingFilters!, $first: Int, $offset: Int, $sort: ListingsSort) {
+  marketplaceListingSearch(filters: $filters, first: $first, offset: $offset, sort: $sort) {
     totalCount
     pageInfo {
       hasNextPage
-      endCursor
     }
     edges {
       cursor
@@ -282,13 +281,14 @@ const cleanValue = (value) => {
 const cleanRecord = (record) => cleanValue(record) || {};
 
 
-const buildSearchPayload = ({ filters, after }) => ({
+// TrueCar ignores the GraphQL `after` cursor; only `offset` advances pages.
+const buildSearchPayload = ({ filters, offset }) => ({
     operationName: GRAPHQL_OPERATION_NAME,
     query: SEARCH_LISTINGS_QUERY,
     variables: {
         filters,
         first: PAGE_SIZE,
-        after,
+        offset,
         sort: 'BEST_MATCH',
     },
 });
@@ -354,7 +354,7 @@ const fetchWarmUpCookies = async ({ warmUpUrl, proxyUrl }) => {
     };
 };
 
-const fetchSearchPage = async ({ filters, after, client, referer }) => {
+const fetchSearchPage = async ({ filters, offset, client, referer }) => {
     const response = await client.fetch(GRAPHQL_ENDPOINT, {
         method: 'POST',
         headers: {
@@ -366,7 +366,7 @@ const fetchSearchPage = async ({ filters, after, client, referer }) => {
             'x-gql-operation-name': GRAPHQL_OPERATION_NAME,
             'authorization-mode': 'consumer',
         },
-        body: JSON.stringify(buildSearchPayload({ filters, after })),
+        body: JSON.stringify(buildSearchPayload({ filters, offset })),
         timeout: GRAPHQL_REQUEST_TIMEOUT_MS,
         redirect: 'follow',
     });
@@ -495,8 +495,11 @@ const parsedFromUrl = parseStartUrl(startUrl);
 const inputMakeSlug = toSlug(make);
 const locationFromMake = inputMakeSlug.match(/^location-([a-z-]+)-([a-z]{2})$/i);
 const inputLocation = parseLocation(location);
-const makeSlug = toSlug(parsedFromUrl.makeSlug || (locationFromMake ? '' : make));
-const modelSlug = toSlug(parsedFromUrl.modelSlug || model);
+// Explicit inputs win over the defaulted URL so a make-only run stays make-only.
+const hasExplicitFilters = Boolean(make || model || location);
+const urlVehicle = hasExplicitFilters ? {} : parsedFromUrl;
+const makeSlug = toSlug((locationFromMake ? '' : make) || urlVehicle.makeSlug);
+const modelSlug = toSlug(model || urlVehicle.modelSlug);
 const withinRadius = inputLocation || parsedFromUrl.withinRadius || (locationFromMake
     ? { city: toSlug(locationFromMake[1]), state: toSlug(locationFromMake[2]) }
     : undefined);
@@ -559,12 +562,14 @@ const applyModelOnlyFilter = (makeSlugs) => {
     }));
 };
 
-const warmUpUrl = startUrl || buildListingsUrl({
-    makeSlug,
-    modelSlug: makeSlug ? modelSlug : undefined,
-    withinRadius,
-    yearRange,
-});
+const warmUpUrl = startUrl && !make && !model && !location
+    ? startUrl
+    : buildListingsUrl({
+        makeSlug,
+        modelSlug: makeSlug ? modelSlug : undefined,
+        withinRadius,
+        yearRange,
+    });
 
 let targetDescription = 'all used vehicles';
 if (modelSlug) targetDescription = `model="${modelSlug}"`;
@@ -648,7 +653,7 @@ if (!hasAuthCookies(cookieHeader)) {
 
 let savedCount = 0;
 let page = 1;
-let afterCursor;
+let offset = 0;
 let recoveredRetryCount = 0;
 let duplicateCount = 0;
 let skippedEmptyCount = 0;
@@ -665,7 +670,7 @@ while (savedCount < resultsWanted && page <= pageLimit) {
         try {
             searchPage = await fetchSearchPage({
                 filters,
-                after: afterCursor,
+                offset,
                 client: httpClient,
                 referer: warmUpUrl,
             });
@@ -716,40 +721,27 @@ while (savedCount < resultsWanted && page <= pageLimit) {
         mapped.push(item);
     }
 
-    if (!mapped.length) {
-        const nextCursor = searchPage?.pageInfo?.endCursor;
-        if (!searchPage?.pageInfo?.hasNextPage || !nextCursor) {
-            log.info(modelOnlySearch
-                ? 'No more API pages contained the requested model.'
-                : 'No more unique API results returned.');
-            break;
+    if (mapped.length) {
+        const remaining = resultsWanted - savedCount;
+        const toSave = mapped.slice(0, remaining);
+
+        for (const chunk of chunkItems(toSave, PUSH_BATCH_SIZE)) {
+            await Actor.pushData(chunk);
+            savedCount += chunk.length;
+            log.info(`Saved batch: ${chunk.length} items (${savedCount}/${resultsWanted})`);
         }
 
-        afterCursor = nextCursor;
-        page += 1;
-        continue;
+        if (savedCount >= resultsWanted) {
+            break;
+        }
     }
 
-    const remaining = resultsWanted - savedCount;
-    const toSave = mapped.slice(0, remaining);
-
-    for (const chunk of chunkItems(toSave, PUSH_BATCH_SIZE)) {
-        await Actor.pushData(chunk);
-        savedCount += chunk.length;
-        log.info(`Saved batch: ${chunk.length} items (${savedCount}/${resultsWanted})`);
-    }
-
-    if (savedCount >= resultsWanted) {
-        break;
-    }
-
-    const nextCursor = searchPage?.pageInfo?.endCursor;
-    if (!searchPage?.pageInfo?.hasNextPage || !nextCursor) {
+    if (!searchPage?.pageInfo?.hasNextPage) {
         log.info('No more pages available from API.');
         break;
     }
 
-    afterCursor = nextCursor;
+    offset += edges.length;
     page += 1;
 }
 
