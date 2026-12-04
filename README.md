@@ -8,7 +8,7 @@ Each record can include the VIN, year, make, model, trim, price, mileage, specif
 
 - **Build structured vehicle datasets** - Collect listing information in a consistent format instead of copying details manually.
 - **Monitor prices and inventory** - Run the same search on a schedule to compare prices, mileage, available vehicles, and dealerships over time.
-- **Use precise search filters** - Pass a TrueCar search URL to preserve make, model, location, distance, and year filters selected on the website.
+- **Use precise search filters** - Pass a TrueCar search URL to preserve make, model, location, and year filters selected on the website.
 - **Get detailed vehicle records** - Capture core vehicle identity, trim and style, pricing signals, mechanical specifications, MPG values, history indicators, dealer information, and image galleries when available.
 - **Keep the output clean** - Empty values are removed, and duplicate records are skipped using the VIN or listing ID.
 - **Collect results quickly** - The Actor retrieves structured listing data with pagination and saves records in batches as they are collected.
@@ -163,7 +163,7 @@ Use a public search URL when the search includes a location and other TrueCar fi
 
 ## Sample Output
 
-The following example shows the shape and level of detail available in one listing record. Optional fields may be omitted when TrueCar does not provide them.
+The following illustrative record shows the shape and level of detail available in one listing item. It is not copied from a saved run. Optional fields may be omitted when TrueCar does not provide them.
 
 ```json
 {
@@ -219,7 +219,7 @@ The following example shows the shape and level of detail available in one listi
 ## Tips for best results
 
 - **Use lowercase slugs** - Enter values such as `toyota`, `camry`, `ford`, or `f-150` in the make and model fields.
-- **Use a complete search URL for local inventory** - A URL copied after applying a city, ZIP code, distance, price, or year filter gives the most precise search scope.
+- **Use a complete search URL for local inventory** - A URL copied after applying a city and state, make, model, or year filter gives the most precise supported search scope.
 - **Use the location field for city searches** - Enter a city followed by its two-letter state, such as `Dallas, TX`.
 - **Start with 20 listings** - Review the dataset preview before increasing the result limit.
 - **Use year fields for broad model-year filtering** - Set `year_min` and `year_max` when you want the same year range regardless of the URL.
@@ -241,9 +241,9 @@ The following example shows the shape and level of detail available in one listi
 
 ## Frequently Asked Questions
 
-### Can I collect listings from a specific city or ZIP code?
+### Can I collect listings from a specific city?
 
-Yes. Create the filtered used-car search on TrueCar and paste its public URL into `startUrl`. The Actor preserves supported location information from the URL.
+Yes. Create the filtered used-car search on TrueCar and paste its public URL into `startUrl`, or set `location` to a city and two-letter state such as `Dallas, TX`. ZIP codes are not supported.
 
 ### Can I search by URL, location, make, or model without providing every field?
 
@@ -259,7 +259,7 @@ Separate `make`, `model`, `location`, and year values take priority over values 
 
 ### How many listings can I collect?
 
-Set `results_wanted` to the number of unique listings you need. The Actor paginates through results until it reaches that limit or TrueCar has no more matching listings.
+Set `results_wanted` to the number of unique listings you need. The Actor paginates through results until it reaches that limit, TrueCar has no more matching listings, or the run reaches its bounded page limit.
 
 ### Are listings deduplicated?
 

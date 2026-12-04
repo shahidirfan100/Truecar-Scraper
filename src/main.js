@@ -12,6 +12,8 @@ const GRAPHQL_OPERATION_NAME = 'SearchListings';
 const PROXY_URL_TIMEOUT_MS = 10000;
 const WARM_UP_REQUEST_TIMEOUT_MS = 15000;
 const GRAPHQL_REQUEST_TIMEOUT_MS = 30000;
+const MAX_REQUEST_ATTEMPTS = 3;
+const MAX_RETRY_DELAY_MS = 4000;
 
 const createHttpClient = ({ proxyUrl, cookieJar }) => new Impit({
     browser: 'chrome',
@@ -141,6 +143,10 @@ const withTimeout = async (promise, ms, message) => {
     }
 };
 
+const sleep = (ms) => new Promise((resolve) => {
+    setTimeout(resolve, ms);
+});
+
 const createProxySessionId = () => `truecar_${Date.now()}_${Math.floor(Math.random() * 1_000_000)}`;
 
 const parseStartUrl = (startUrl) => {
@@ -244,8 +250,6 @@ const isHtmlResponse = (body, contentType) => /text\/html/i.test(String(contentT
 const isAuthRelatedError = (message) => /Missing JWT|UNAUTHENTICATED|authorization|auth/i.test(String(message || ''));
 const isRetryableNetworkError = (message) => /Timeout|timed out|ECONNRESET|EAI_AGAIN|socket hang up|ETIMEDOUT/i.test(String(message || ''));
 const isRetryableResponseError = (message) => /GraphQL HTTP (403|429|5\d{2})/i.test(String(message || ''));
-const hasAuthCookies = (cookieHeader) => /(?:^|;\s*)_abp_auth_[ps]=/i.test(String(cookieHeader || ''));
-
 const chunkItems = (items, size) => {
     const chunks = [];
     for (let i = 0; i < items.length; i += size) {
@@ -306,52 +310,30 @@ const extractMakeSlugs = (html) => {
 const fetchWarmUpCookies = async ({ warmUpUrl, proxyUrl }) => {
     const cookieJar = new CookieJar();
     const client = createHttpClient({ proxyUrl, cookieJar });
-    const warmUpCandidates = Array.from(new Set([
-        warmUpUrl,
-        BASE_LISTINGS_URL,
-        'https://www.truecar.com/',
-    ].filter(Boolean)));
-
     let lastErrorMessage = '';
 
-    for (let attempt = 1; attempt <= 2; attempt++) {
-        for (const candidateUrl of warmUpCandidates) {
-            try {
-                log.info(`Warm-up request ${attempt}/2: ${candidateUrl}`);
-                const response = await client.fetch(candidateUrl, {
-                    timeout: WARM_UP_REQUEST_TIMEOUT_MS,
-                    redirect: 'follow',
-                });
-                const body = await response.text();
+    try {
+        log.info(`Warm-up request: ${warmUpUrl}`);
+        const response = await client.fetch(warmUpUrl, {
+            timeout: WARM_UP_REQUEST_TIMEOUT_MS,
+            redirect: 'follow',
+        });
+        const body = await response.text();
 
-                if (response.status >= 400) {
-                    lastErrorMessage = `Warm-up HTTP ${response.status}`;
-                    continue;
-                }
-
-                if (isChallengePage(body)) {
-                    lastErrorMessage = 'Warm-up returned a challenge page';
-                    continue;
-                }
-
-                const cookieHeader = await cookieJar.getCookieString('https://www.truecar.com/');
-                const makeSlugs = extractMakeSlugs(body);
-
-                return { cookieHeader, cookieJar, client, makeSlugs };
-            } catch (error) {
-                lastErrorMessage = error?.message || 'Unknown warm-up error';
-            }
+        if (response.status >= 400) {
+            lastErrorMessage = `Warm-up HTTP ${response.status}`;
+        } else if (isChallengePage(body)) {
+            lastErrorMessage = 'Warm-up returned a challenge page';
+        } else {
+            const cookieHeader = await cookieJar.getCookieString('https://www.truecar.com/');
+            return { cookieHeader, cookieJar, client, makeSlugs: extractMakeSlugs(body) };
         }
-
-        log.warning(`Warm-up attempt ${attempt}/2 did not produce a usable session${lastErrorMessage ? `: ${lastErrorMessage}` : ''}`);
+    } catch (error) {
+        lastErrorMessage = error?.message || 'Unknown warm-up error';
     }
 
-    return {
-        cookieHeader: '',
-        cookieJar,
-        client,
-        makeSlugs: [],
-    };
+    log.warning(`Warm-up did not produce a usable session${lastErrorMessage ? `: ${lastErrorMessage}` : ''}`);
+    return { cookieHeader: '', cookieJar, client, makeSlugs: [] };
 };
 
 const fetchSearchPage = async ({ filters, offset, client, referer }) => {
@@ -373,7 +355,7 @@ const fetchSearchPage = async ({ filters, offset, client, referer }) => {
     const responseBody = await response.text();
 
     if (response.status >= 400) {
-        throw new Error(`GraphQL HTTP ${response.status}. Truecar usually blocks direct traffic; enable Apify Proxy with a working residential group.`);
+        throw new Error(`GraphQL HTTP ${response.status}`);
     }
 
     if (isHtmlResponse(responseBody, response.headers.get('content-type'))) {
@@ -496,7 +478,7 @@ const inputMakeSlug = toSlug(make);
 const locationFromMake = inputMakeSlug.match(/^location-([a-z-]+)-([a-z]{2})$/i);
 const inputLocation = parseLocation(location);
 // Explicit inputs win over the defaulted URL so a make-only run stays make-only.
-const hasExplicitFilters = Boolean(make || model || location);
+const hasExplicitFilters = Boolean(make || model || location || yearMinInput || yearMaxInput);
 const urlVehicle = hasExplicitFilters ? {} : parsedFromUrl;
 const makeSlug = toSlug((locationFromMake ? '' : make) || urlVehicle.makeSlug);
 const modelSlug = toSlug(model || urlVehicle.modelSlug);
@@ -590,65 +572,23 @@ const createProxyUrl = async () => {
 };
 
 const refreshSession = async () => {
-    const candidates = [];
-    let fallbackSession;
-
     if (proxyConfiguration) {
-        for (let i = 0; i < 3; i++) {
-            try {
-                candidates.push({
-                    proxyUrl: await createProxyUrl(),
-                });
-            } catch (error) {
-                log.warning(`Proxy session creation failed: ${error?.message || 'Unknown proxy error'}`);
-            }
-        }
-    } else {
-        candidates.push({
-            proxyUrl: undefined,
-        });
-    }
-
-    for (const candidate of candidates) {
-        const refreshed = await fetchWarmUpCookies({
-            warmUpUrl,
-            proxyUrl: candidate.proxyUrl,
-        });
-
-        if (refreshed.cookieHeader && !fallbackSession) {
-            fallbackSession = {
-                ...refreshed,
-                proxyUrl: candidate.proxyUrl,
-            };
-        }
-        if (hasAuthCookies(refreshed.cookieHeader)) {
-            return {
-                ...refreshed,
-                proxyUrl: candidate.proxyUrl,
-            };
+        try {
+            return await fetchWarmUpCookies({ warmUpUrl, proxyUrl: await createProxyUrl() });
+        } catch (error) {
+            log.warning(`Proxy session creation failed: ${error?.message || 'Unknown proxy error'}`);
         }
     }
 
-    if (fallbackSession) return fallbackSession;
-
-    const cookieJar = new CookieJar();
-    const proxyUrl = candidates[0]?.proxyUrl;
-
-    return {
-        cookieHeader: '',
-        cookieJar,
-        client: createHttpClient({ proxyUrl, cookieJar }),
-        makeSlugs: [],
-    };
+    return fetchWarmUpCookies({ warmUpUrl, proxyUrl: undefined });
 };
 
 const initialSession = await refreshSession();
-const { cookieHeader } = initialSession;
 let { client: httpClient } = initialSession;
 applyModelOnlyFilter(initialSession.makeSlugs);
 
-if (!hasAuthCookies(cookieHeader)) {
-    log.warning('Warm-up did not produce first-party auth cookies. GraphQL will still be attempted and retried with fresh sessions.');
+if (modelOnlySearch && !initialSession.makeSlugs?.length) {
+    log.warning('Could not discover makes for the model-only search; only a bounded first section of results will be scanned.');
 }
 
 let savedCount = 0;
@@ -658,15 +598,12 @@ let recoveredRetryCount = 0;
 let duplicateCount = 0;
 let skippedEmptyCount = 0;
 const seenIds = new Set();
-const modelOnlyFilterAvailable = modelOnlySearch && Boolean(initialSession.makeSlugs?.length);
-const pageLimit = modelOnlySearch && !modelOnlyFilterAvailable
-    ? 200
-    : Math.max(1, Math.min(200, Math.ceil(resultsWanted / PAGE_SIZE) + 2));
+const pageLimit = Math.max(1, Math.min(200, Math.ceil(resultsWanted / PAGE_SIZE) + 2));
 
 while (savedCount < resultsWanted && page <= pageLimit) {
     let searchPage;
 
-    for (let attempt = 1; attempt <= 5; attempt++) {
+    for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt++) {
         try {
             searchPage = await fetchSearchPage({
                 filters,
@@ -682,11 +619,14 @@ while (savedCount < resultsWanted && page <= pageLimit) {
                 || isRetryableResponseError(errorMessage)
                 || /Challenge HTML/i.test(errorMessage);
 
-            if (!canRefresh || attempt === 5) {
+            if (!canRefresh || attempt === MAX_REQUEST_ATTEMPTS) {
                 throw new Error(`GraphQL extraction failed on page ${page}: ${errorMessage}`);
             }
 
-            log.warning(`GraphQL request failed on page ${page} (attempt ${attempt}/5): ${errorMessage}`);
+            const delay = Math.min(500 * 2 ** (attempt - 1), MAX_RETRY_DELAY_MS)
+                + Math.floor(Math.random() * 250);
+            log.warning(`GraphQL page ${page} failed (attempt ${attempt}/${MAX_REQUEST_ATTEMPTS}): ${errorMessage}. Retrying in ${delay}ms.`);
+            await sleep(delay);
             const refreshed = await refreshSession();
             httpClient = refreshed.client;
             applyModelOnlyFilter(refreshed.makeSlugs);
@@ -755,5 +695,8 @@ if (skippedEmptyCount > 0) {
     log.info(`Skipped ${skippedEmptyCount} record${skippedEmptyCount === 1 ? '' : 's'} without a VIN or listing ID.`);
 }
 
+if (savedCount === 0) {
+    log.warning('No listings matched the requested filters. Dataset is empty.');
+}
 log.info(`Scraper completed. Total saved: ${savedCount}`);
 await Actor.exit();
