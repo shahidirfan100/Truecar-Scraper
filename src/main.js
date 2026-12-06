@@ -149,6 +149,26 @@ const sleep = (ms) => new Promise((resolve) => {
 
 const createProxySessionId = () => `truecar_${Date.now()}_${Math.floor(Math.random() * 1_000_000)}`;
 
+const normalizeStartUrl = (value) => {
+    if (!value) return undefined;
+    let url;
+    try {
+        url = new URL(value);
+    } catch {
+        throw new Error('Provide a valid Truecar used-car listings URL in startUrl.');
+    }
+    const isTruecar = url.hostname === 'truecar.com' || url.hostname === 'www.truecar.com';
+    if (!isTruecar || !['http:', 'https:'].includes(url.protocol) || url.port || url.username || url.password
+        || !/^\/used-cars-for-sale\/listings(?:\/|$)/.test(url.pathname)) {
+        throw new Error('Provide a valid Truecar used-car listings URL in startUrl.');
+    }
+    url.protocol = 'https:';
+    url.hostname = 'www.truecar.com';
+    url.hash = '';
+    if (!url.pathname.endsWith('/')) url.pathname += '/';
+    return url.href;
+};
+
 const parseStartUrl = (startUrl) => {
     if (!startUrl) return {};
 
@@ -316,11 +336,11 @@ const fetchWarmUpCookies = async ({ warmUpUrl, proxyUrl }) => {
         log.info(`Warm-up request: ${warmUpUrl}`);
         const response = await client.fetch(warmUpUrl, {
             timeout: WARM_UP_REQUEST_TIMEOUT_MS,
-            redirect: 'follow',
+            redirect: 'manual',
         });
         const body = await response.text();
 
-        if (response.status >= 400) {
+        if (response.status >= 300) {
             lastErrorMessage = `Warm-up HTTP ${response.status}`;
         } else if (isChallengePage(body)) {
             lastErrorMessage = 'Warm-up returned a challenge page';
@@ -379,6 +399,10 @@ const fetchSearchPage = async ({ filters, offset, client, referer }) => {
     const searchPage = result?.data?.marketplaceListingSearch;
     if (!searchPage) {
         throw new Error(`GraphQL response missing marketplaceListingSearch. Keys: ${Object.keys(result?.data || {}).join(', ')}`);
+    }
+
+    if (!Array.isArray(searchPage.edges)) {
+        throw new Error('GraphQL marketplaceListingSearch is missing a valid edges array.');
     }
 
     return searchPage;
@@ -463,7 +487,7 @@ const mapEdgeToRecord = (edge) => {
 await Actor.init();
 
 const {
-    startUrl,
+    startUrl: startUrlInput,
     location,
     make,
     model,
@@ -473,6 +497,7 @@ const {
     proxyConfiguration: proxyConfig,
 } = (await Actor.getInput()) || {};
 
+const startUrl = normalizeStartUrl(startUrlInput);
 const parsedFromUrl = parseStartUrl(startUrl);
 const inputMakeSlug = toSlug(make);
 const locationFromMake = inputMakeSlug.match(/^location-([a-z-]+)-([a-z]{2})$/i);
@@ -634,7 +659,7 @@ while (savedCount < resultsWanted && page <= pageLimit) {
         }
     }
 
-    const edges = searchPage?.edges || [];
+    const { edges } = searchPage;
     if (!edges.length) {
         log.info('No more API results returned.');
         break;
